@@ -188,10 +188,18 @@ codesign --force --deep --entitlements entitlements.plist --sign - "dmg_staging/
 codesign --force --entitlements entitlements.plist --sign - "dmg_staging/ILBERTech_Platform.app/Contents/MacOS/ILBERTech_Platform" || true
 rm -f entitlements.plist
 
-hdiutil create -volname "ILBERTech Platform v2.1" \
-    -srcfolder dmg_staging \
-    -ov -format UDZO \
-    "$OUT_DMG"
+for attempt in 1 2 3; do
+    sleep 3
+    if hdiutil create -volname "ILBERTech Platform v2.1" \
+        -srcfolder dmg_staging \
+        -ov -format UDZO \
+        "$OUT_DMG"; then
+        break
+    fi
+    echo "⚠️ hdiutil create retry $attempt/3..."
+    sleep 5
+done
+test -f "$OUT_DMG"
 
 rm -rf dmg_staging
 
