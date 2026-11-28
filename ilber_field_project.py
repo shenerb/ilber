@@ -740,6 +740,122 @@ class FieldProjectManager:
                     f.write(line + "\n")
         return out_path
 
+    def export_refi_qda_qdpx(self, dest_path: str = None) -> str:
+        """
+        Export the entire FIELD project as a standard REFI-QDA 1.0 (.qdpx) archive
+        (compatible with NVivo, MAXQDA, ATLAS.ti, and AQDA).
+        """
+        import uuid
+        import xml.etree.ElementTree as ET
+
+        proj_name = str(self.data.get("project_name") or "FIELD_Project")
+        if not dest_path:
+            dest_path = os.path.join(self.project_dir, f"{proj_name}_REFI_QDA.qdpx")
+
+        root = ET.Element(
+            "Project",
+            {
+                "xmlns": "urn:QDA-XML:project:1.0",
+                "name": proj_name,
+                "origin": "ILBERTech FIELD",
+            },
+        )
+        users_el = ET.SubElement(root, "Users")
+        user_guid = str(uuid.uuid4())
+        ET.SubElement(users_el, "User", {"guid": user_guid, "name": "Researcher"})
+
+        # Collect all unique themes/codes from quotes
+        code_map = {}
+        interviews = self.data.get("interviews", [])
+        iv_segments = []
+        for iv in interviews:
+            segs = self.load_interview_transcript(iv)
+            iv_segments.append((iv, segs))
+            for s in segs:
+                if s.get("is_quote"):
+                    theme = str(s.get("quote_theme") or "Genel Alıntı").strip()
+                    if theme and theme not in code_map:
+                        code_map[theme] = str(uuid.uuid4())
+
+        codebook_el = ET.SubElement(root, "CodeBook")
+        codes_el = ET.SubElement(codebook_el, "Codes")
+        palette = ["#2563EB", "#7C3AED", "#059669", "#D97706", "#DC2626", "#0891B2"]
+        for idx_c, (c_name, c_guid) in enumerate(code_map.items()):
+            ET.SubElement(
+                codes_el,
+                "Code",
+                {
+                    "guid": c_guid,
+                    "name": c_name,
+                    "isCodable": "true",
+                    "color": palette[idx_c % len(palette)],
+                },
+            )
+
+        sources_el = ET.SubElement(root, "Sources")
+        notes_el = ET.SubElement(root, "Notes")
+        source_files = {}
+
+        for iv, segs in iv_segments:
+            src_guid = str(uuid.uuid4())
+            plain_filename = f"{src_guid}.txt"
+            txt_parts = []
+            cursor = 0
+            selections = []
+
+            for s in segs:
+                ts = format_ts_hms(float(s.get("start", 0.0)))
+                spk = str(s.get("speaker", "")).strip()
+                txt = str(s.get("text", "")).strip()
+                line = f"[{ts}] {spk}: {txt}\n"
+                start_pos = cursor
+                end_pos = cursor + len(line) - 1
+                txt_parts.append(line)
+                cursor += len(line)
+
+                if s.get("is_quote"):
+                    theme = str(s.get("quote_theme") or "Genel Alıntı").strip()
+                    selections.append((start_pos, end_pos, code_map[theme], f"{iv['id']} @ {ts}"))
+
+                note_txt = str(s.get("note", "")).strip()
+                if note_txt:
+                    n_guid = str(uuid.uuid4())
+                    n_el = ET.SubElement(notes_el, "Note", {"guid": n_guid, "name": f"{iv['id']} [{ts}]"})
+                    ET.SubElement(n_el, "PlainTextContent").text = note_txt
+
+            source_files[f"sources/{plain_filename}"] = "".join(txt_parts)
+            tsrc = ET.SubElement(
+                sources_el,
+                "TextSource",
+                {
+                    "guid": src_guid,
+                    "name": f"{iv['id']} ({', '.join(iv.get('participant_codes', []))})",
+                    "plainTextPath": f"internal://{plain_filename}",
+                    "creatingUser": user_guid,
+                },
+            )
+            for s0, s1, c_guid, sel_name in selections:
+                sel_el = ET.SubElement(
+                    tsrc,
+                    "PlainTextSelection",
+                    {
+                        "guid": str(uuid.uuid4()),
+                        "name": sel_name,
+                        "startPosition": str(s0),
+                        "endPosition": str(s1),
+                        "creatingUser": user_guid,
+                    },
+                )
+                coding_el = ET.SubElement(sel_el, "Coding", {"guid": str(uuid.uuid4()), "creatingUser": user_guid})
+                ET.SubElement(coding_el, "CodeRef", {"targetGUID": c_guid})
+
+        xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        with zipfile.ZipFile(dest_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project.qde", xml_bytes)
+            for arc_name, content_str in source_files.items():
+                zf.writestr(arc_name, content_str.encode("utf-8"))
+        return dest_path
+
     def export_portable_zip(self, dest_zip_path: str) -> str:
         with zipfile.ZipFile(dest_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, _, files in os.walk(self.project_dir):
@@ -872,6 +988,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             ("profiles", "4. Katılımcı Profilleri"),
             ("search", "5. Arama & Rapor"),
             ("ethics", "6. Etik Anahtar"),
+            ("aqda", "7. AI Nitel Analiz (AQDA)"),
         ]
         self._tab_container = ctk.CTkFrame(self, fg_color="#F8FAFC", corner_radius=0)
         self._tab_container.pack(fill="both", expand=True, padx=14, pady=10)
@@ -898,6 +1015,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self.t_profiles = self._tab_frames["profiles"]
         self.t_search = self._tab_frames["search"]
         self.t_ethics = self._tab_frames["ethics"]
+        self.t_aqda = self._tab_frames["aqda"]
 
         self._build_tab_queue()
         self._build_tab_studio()
@@ -905,6 +1023,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self._build_tab_profiles()
         self._build_tab_search_reports()
         self._build_tab_ethics()
+        self._build_tab_aqda()
         self._switch_tab("queue")
 
     def _switch_tab(self, key: str):
@@ -1532,6 +1651,12 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self.ms_lbl.pack(side="left", padx=14, pady=10)
 
         ctk.CTkButton(
+            ms_box, text="📦 REFI-QDA (.qdpx)", height=32, fg_color="#0F766E",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: messagebox.showinfo("REFI-QDA Hazır", f"NVivo / MAXQDA / ATLAS.ti / AQDA uyumlu paket oluşturuldu:\n{self.mgr.export_refi_qda_qdpx()}")
+        ).pack(side="right", padx=4, pady=8)
+
+        ctk.CTkButton(
             ms_box, text="📊 NVivo / MAXQDA (.txt)", height=32, fg_color="#7C3AED",
             font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: open_path_crossplatform(self.mgr.export_nvivo_maxqda_project())
@@ -1714,3 +1839,161 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         if dest:
             self.mgr.export_portable_zip(dest)
             messagebox.showinfo("Hazır", f"Proje tüm ses kayıtları, deşifreler, notlar ve şifreli etik anahtarıyla paketlendi:\n{dest}")
+
+    # =========================================================================
+    # TAB 7: AI NİTEL ANALİZ (AQDA MOTORU — %100 OFFLINE)
+    # =========================================================================
+    def _build_tab_aqda(self):
+        top_bar = ctk.CTkFrame(self.t_aqda, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
+        top_bar.pack(fill="x", padx=8, pady=6)
+
+        ctk.CTkLabel(
+            top_bar,
+            text="🧠 AQDA Nitel Analiz Motoru (%100 Offline — Yerel Yapay Zeka)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color="#1E3A8A",
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+
+        btn_row = ctk.CTkFrame(top_bar, fg_color="transparent")
+        btn_row.pack(fill="x", padx=12, pady=(2, 10))
+
+        self._aqda_btns = []
+        actions = [
+            ("🏷️ Otomatik Kod Önerisi", "#2563EB", lambda: self._run_aqda_task("suggest")),
+            ("🌳 Hiyerarşik Tema Ağacı", "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
+            ("🔍 Tutarlılık Kontrolü", "#D97706", lambda: self._run_aqda_task("consistency")),
+            ("📖 Codebook (Kod Kitabı)", "#059669", lambda: self._run_aqda_task("codebook")),
+        ]
+        for txt, col, cmd in actions:
+            b = ctk.CTkButton(btn_row, text=txt, height=34, fg_color=col, font=ctk.CTkFont(size=12, weight="bold"), command=cmd)
+            b.pack(side="left", padx=4)
+            self._aqda_btns.append(b)
+
+        ctk.CTkButton(
+            btn_row,
+            text="📦 REFI-QDA (.qdpx)",
+            height=34,
+            fg_color="#0F766E",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=lambda: messagebox.showinfo("REFI-QDA Hazır", f"NVivo / MAXQDA / ATLAS.ti / AQDA uyumlu paket oluşturuldu:\n{self.mgr.export_refi_qda_qdpx()}"),
+        ).pack(side="right", padx=4)
+
+        ctk.CTkButton(
+            btn_row,
+            text="📘 Word'e Aktar (.docx)",
+            height=34,
+            fg_color="#1D4ED8",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._export_aqda_docx,
+        ).pack(side="right", padx=4)
+
+        self.aqda_status = ctk.CTkLabel(self.t_aqda, text="Hazır. Proje görüşmeleri üzerinde analiz başlatmak için yukarıdan bir araç seçin.", font=ctk.CTkFont(size=12), text_color="#475569")
+        self.aqda_status.pack(anchor="w", padx=12, pady=(2, 4))
+
+        self.aqda_output = ctk.CTkTextbox(self.t_aqda, font=ctk.CTkFont(family="Segoe UI", size=12), fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1")
+        self.aqda_output.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+    def _run_aqda_task(self, task_kind: str):
+        llm_fn = getattr(self.app, "_run_llm", None)
+        if not callable(llm_fn):
+            messagebox.showerror("AI Bulunamadı", "Yerel yapay zeka motoru (_run_llm) bu oturumda aktif değil.")
+            return
+        interviews = self.mgr.data.get("interviews", [])
+        if not interviews:
+            messagebox.showinfo("Veri Yok", "Analiz için önce projeye en az bir görüşme ekleyin.")
+            return
+
+        for b in self._aqda_btns:
+            b.configure(state="disabled")
+        self.aqda_status.configure(text="⏳ Yerel AI nitel analiz yapıyor, lütfen bekleyin...")
+        self.aqda_output.delete("1.0", "end")
+
+        def _worker():
+            try:
+                all_lines = []
+                coded_by_theme = {}
+                for iv in interviews:
+                    p_str = ",".join(iv.get("participant_codes", []))
+                    for s in self.mgr.load_interview_transcript(iv):
+                        ts = format_ts_hms(float(s.get("start", 0.0)))
+                        txt = str(s.get("text", "")).strip()
+                        if not txt:
+                            continue
+                        all_lines.append(f"[{iv['id']} | {p_str} | {ts}] {s.get('speaker', '')}: {txt}")
+                        if s.get("is_quote"):
+                            th = str(s.get("quote_theme") or "Genel").strip()
+                            coded_by_theme.setdefault(th, []).append(f"[{iv['id']} | {ts}] {txt}")
+
+                if task_kind == "suggest":
+                    sys_p = (
+                        "Sen nitel araştırma (QDA) uzmanısın. Verilen görüşme metinlerini analiz et ve "
+                        "en önemli 8-15 kod/tema önerisi çıkar. Her öneri için format:\n"
+                        "- **KOD ADI**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
+                        "Sadece metne dayalı, akademik ve net Türkçe yanıt ver."
+                    )
+                    user_p = "\n".join(all_lines[:140])
+                elif task_kind == "hierarchy":
+                    themes = list(coded_by_theme.keys())
+                    if not themes:
+                        res_txt = "Projede henüz 'Alıntı/Tema' olarak işaretlenmiş segment yok. Önce Deşifre Stüdyosu'ndan veya Otomatik Kod Önerisi'nden kodlar oluşturun."
+                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        return
+                    sys_p = (
+                        "Sen nitel araştırma (QDA) uzmanısın. Aşağıdaki düz kod listesini ve örnek alıntıları "
+                        "2 seviyeli Hiyerarşik Tema Ağacı (Ana Tema -> Alt Kodlar) halinde grupla."
+                    )
+                    summary_blocks = [f"Kod: {th} ({len(qs)} alıntı)\nÖrnek: {qs[0]}" for th, qs in coded_by_theme.items()]
+                    user_p = "\n\n".join(summary_blocks)
+                elif task_kind == "consistency":
+                    if not coded_by_theme:
+                        res_txt = "Tutarlılık kontrolü için en az 1 kodlanmış alıntı/tema gerekli."
+                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        return
+                    sys_p = (
+                        "Sen nitel kodlama denetçisisin. Her tema altındaki alıntıları incele; temayla uyumsuz veya "
+                        "başka bir koda taşınması gereken aykırı alıntıları belirt. Hepsi tutarlıysa açıkça onayla."
+                    )
+                    blocks = []
+                    for th, qs in coded_by_theme.items():
+                        blocks.append(f"=== TEMA: {th} ===\n" + "\n".join(qs[:12]))
+                    user_p = "\n\n".join(blocks)
+                else:  # codebook
+                    if not coded_by_theme:
+                        res_txt = "Codebook (Kod Kitabı) üretmek için projede kodlanmış alıntılar veya temalar olmalıdır."
+                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        return
+                    sys_p = (
+                        "Sen nitel araştırma metodolojisi uzmanısın. Verilen kodlar ve örnek alıntılar için "
+                        "akademik bir Codebook (Kod Kitabı) hazırla. Her kod için:\n"
+                        "1) Tanım, 2) Dahil Etme Kriteri, 3) Hariç Tutma Kriteri, 4) Örnek Alıntı yaz."
+                    )
+                    blocks = [f"Kod: {th}\nÖrnekler:\n" + "\n".join(qs[:4]) for th, qs in coded_by_theme.items()]
+                    user_p = "\n\n".join(blocks)
+
+                res_txt = str(llm_fn(sys_p, user_p, max_tokens=1600, temperature=0.1))
+            except Exception as ex:
+                res_txt = f"❌ Analiz hatası: {ex}"
+            self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_aqda_task(self, text_out: str):
+        self.aqda_output.delete("1.0", "end")
+        self.aqda_output.insert("1.0", text_out)
+        self.aqda_status.configure(text="✅ Analiz tamamlandı.")
+        for b in self._aqda_btns:
+            b.configure(state="normal")
+
+    def _export_aqda_docx(self):
+        content = self.aqda_output.get("1.0", "end").strip()
+        if not content:
+            messagebox.showinfo("Boş", "Önce bir analiz çalıştırın.")
+            return
+        from docx import Document
+        out_path = os.path.join(self.mgr.project_dir, f"{self.mgr.data.get('project_name')}_AQDA_Analiz.docx")
+        doc = Document()
+        doc.add_heading(f"{self.mgr.data.get('project_name')} — AI Nitel Analiz (AQDA)", level=1)
+        for line in content.splitlines():
+            doc.add_paragraph(line)
+        doc.save(out_path)
+        open_path_crossplatform(out_path)

@@ -2661,6 +2661,41 @@ class ILBERTechV2(ctk.CTk):
                 command=_on_new_project,
             ).pack(side="left", padx=(0, 8), pady=8)
 
+            if seg_type == "FIELD":
+                def _on_open_field_studio(p_var=project_var):
+                    sel_p = (p_var.get() or "").strip()
+                    ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
+                    os.makedirs(ws_root, exist_ok=True)
+                    is_auto = (not sel_p) or sel_p.startswith(("Otomatik", "Auto", "Automatisch"))
+                    if is_auto:
+                        existing_dirs = [
+                            os.path.join(ws_root, d)
+                            for d in os.listdir(ws_root)
+                            if os.path.isdir(os.path.join(ws_root, d))
+                        ]
+                        if existing_dirs:
+                            existing_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                            self._open_field_project_workbench(existing_dirs[0])
+                            return
+                        _on_new_project()
+                        sel_p = (p_var.get() or "").strip()
+                        if not sel_p or sel_p.startswith(("Otomatik", "Auto", "Automatisch")):
+                            return
+                    target_dir = os.path.join(ws_root, sel_p)
+                    os.makedirs(target_dir, exist_ok=True)
+                    self._open_field_project_workbench(target_dir)
+
+                ctk.CTkButton(
+                    proj_row,
+                    text=self.L("🧠 Proje & AQDA Stüdyosu", "🧠 Project & AQDA Studio", "🧠 Projekt & AQDA-Studio"),
+                    width=185,
+                    height=32,
+                    fg_color="#7C3AED",
+                    hover_color="#6D28D9",
+                    font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+                    command=_on_open_field_studio,
+                ).pack(side="left", padx=(0, 8), pady=8)
+
             ctk.CTkLabel(
                 proj_row,
                 text=self.L(
