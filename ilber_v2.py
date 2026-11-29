@@ -1748,34 +1748,44 @@ class ILBERTechV2(ctk.CTk):
         return projects
 
     def _open_field_project_workbench(self, project_dir):
-        from ilber_field_project import FieldProjectWorkspaceWindow
+        try:
+            from ilber_field_project import FieldProjectWorkspaceWindow
 
-        if not hasattr(self, "_field_wb_windows"):
-            self._field_wb_windows = {}
-        key = os.path.normpath(os.path.abspath(project_dir))
-        existing = self._field_wb_windows.get(key)
-        if existing is not None:
+            if not hasattr(self, "_field_wb_windows"):
+                self._field_wb_windows = {}
+            key = os.path.normpath(os.path.abspath(project_dir))
+            existing = self._field_wb_windows.get(key)
+            if existing is not None:
+                try:
+                    if existing.winfo_exists():
+                        existing.deiconify()
+                        existing.lift()
+                        existing.focus_force()
+                        return
+                except Exception:
+                    pass
+
+            def _trans_wrapper(audio_path, src_lang):
+                lg = self.log_boxes.get("tool_ai_rapor")
+                return self._transcribe_media(audio_path, src_lang, lg, verbatim=True)
+
+            win = FieldProjectWorkspaceWindow(
+                self,
+                project_dir=project_dir,
+                transcribe_fn=_trans_wrapper,
+                diarize_fn=acoustic_diarize_segments,
+                lang_map=LANG_MAP,
+            )
+            self._field_wb_windows[key] = win
             try:
-                if existing.winfo_exists():
-                    existing.deiconify()
-                    existing.lift()
-                    existing.focus_force()
-                    return
+                win.after(60, lambda w=win: (w.winfo_exists() and (w.lift(), w.focus_force())))
             except Exception:
                 pass
-
-        def _trans_wrapper(audio_path, src_lang):
-            lg = self.log_boxes.get("tool_ai_rapor")
-            return self._transcribe_media(audio_path, src_lang, lg, verbatim=True)
-
-        win = FieldProjectWorkspaceWindow(
-            self,
-            project_dir=project_dir,
-            transcribe_fn=_trans_wrapper,
-            diarize_fn=acoustic_diarize_segments,
-            lang_map=LANG_MAP,
-        )
-        self._field_wb_windows[key] = win
+        except Exception as ex:
+            try:
+                messagebox.showerror("FIELD Studio Hatası", f"Proje penceresi açılamadı:\n{ex}")
+            except Exception:
+                pass
 
     def _import_field_project_zip(self):
         import zipfile
@@ -2662,28 +2672,32 @@ class ILBERTechV2(ctk.CTk):
             ).pack(side="left", padx=(0, 8), pady=8)
 
             if seg_type == "FIELD":
-                def _on_open_field_studio(p_var=project_var):
-                    sel_p = (p_var.get() or "").strip()
-                    ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
-                    os.makedirs(ws_root, exist_ok=True)
-                    is_auto = (not sel_p) or sel_p.startswith(("Otomatik", "Auto", "Automatisch"))
-                    if is_auto:
-                        existing_dirs = [
-                            os.path.join(ws_root, d)
-                            for d in os.listdir(ws_root)
-                            if os.path.isdir(os.path.join(ws_root, d))
-                        ]
-                        if existing_dirs:
-                            existing_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-                            self._open_field_project_workbench(existing_dirs[0])
-                            return
-                        _on_new_project()
+                def _on_open_field_studio(p_var=project_var, p_cmb=project_combo):
+                    try:
                         sel_p = (p_var.get() or "").strip()
-                        if not sel_p or sel_p.startswith(("Otomatik", "Auto", "Automatisch")):
-                            return
-                    target_dir = os.path.join(ws_root, sel_p)
-                    os.makedirs(target_dir, exist_ok=True)
-                    self._open_field_project_workbench(target_dir)
+                        ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
+                        os.makedirs(ws_root, exist_ok=True)
+                        is_auto = (not sel_p) or sel_p.startswith(("Otomatik", "Auto", "Automatisch"))
+                        if is_auto:
+                            existing_dirs = [
+                                os.path.join(ws_root, d)
+                                for d in os.listdir(ws_root)
+                                if os.path.isdir(os.path.join(ws_root, d))
+                            ]
+                            if existing_dirs:
+                                existing_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                                self._open_field_project_workbench(existing_dirs[0])
+                                return
+                            sel_p = "FIELD_Proje_1"
+                            ws_dir = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace")
+                            self._create_project_dir(ws_dir, "FIELD", sel_p, custom_project_name=sel_p)
+                            p_var.set(sel_p)
+                            p_cmb.configure(values=self._get_section_project_names("FIELD"))
+                        target_dir = os.path.join(ws_root, sel_p)
+                        os.makedirs(target_dir, exist_ok=True)
+                        self._open_field_project_workbench(target_dir)
+                    except Exception as ex:
+                        messagebox.showerror("FIELD Studio", f"Proje açılamadı:\n{ex}")
 
                 ctk.CTkButton(
                     proj_row,

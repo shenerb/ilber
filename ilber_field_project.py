@@ -882,8 +882,8 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self.lang_map = lang_map or {"Auto": "auto", "Turkish": "tr", "English": "en", "German": "de"}
 
         self.title(f"FIELD Proje Çalışma Alanı — {self.mgr.data.get('project_name')}")
-        self.geometry("1220x820")
-        self.minsize(1060, 700)
+        self.geometry("1120x740")
+        self.minsize(920, 620)
         self.configure(fg_color="#F8FAFC")
 
         self._active_iv_id = None
@@ -891,6 +891,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self._unlocked_ethics = None
         self._ethics_pw = None
         self._is_queue_running = False
+        self._built_tabs = set()
 
         self._build_ui()
         self.refresh_all()
@@ -1017,16 +1018,39 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self.t_ethics = self._tab_frames["ethics"]
         self.t_aqda = self._tab_frames["aqda"]
 
-        self._build_tab_queue()
-        self._build_tab_studio()
-        self._build_tab_quotes()
-        self._build_tab_profiles()
-        self._build_tab_search_reports()
-        self._build_tab_ethics()
-        self._build_tab_aqda()
+        self._tab_builders = {
+            "queue": self._build_tab_queue,
+            "studio": self._build_tab_studio,
+            "quotes": self._build_tab_quotes,
+            "profiles": self._build_tab_profiles,
+            "search": self._build_tab_search_reports,
+            "ethics": self._build_tab_ethics,
+            "aqda": self._build_tab_aqda,
+        }
         self._switch_tab("queue")
 
+    def _ensure_tab_built(self, key: str):
+        if key not in self._built_tabs:
+            builder = self._tab_builders.get(key)
+            if builder:
+                builder()
+                self._built_tabs.add(key)
+                self._refresh_tab_data(key)
+
+    def _refresh_tab_data(self, key: str):
+        if key == "queue":
+            self._refresh_queue_list()
+        elif key == "studio":
+            self._refresh_studio_selector()
+        elif key == "quotes":
+            self._refresh_quotes_list()
+        elif key == "profiles":
+            self._refresh_profiles_table()
+        elif key == "search":
+            self._refresh_method_summary()
+
     def _switch_tab(self, key: str):
+        self._ensure_tab_built(key)
         for k, fr in self._tab_frames.items():
             fr.pack_forget()
             b = self._tab_btns[k]
@@ -1039,11 +1063,8 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
     def refresh_all(self):
         self.hdr_title.configure(text=f"🔬 FIELD Proje: {self.mgr.data.get('project_name')}")
         self.hdr_meta.configure(text=f"Dil: {self.mgr.data.get('language')} · Konuşmacı: {self.mgr.data.get('speaker_count')}")
-        self._refresh_queue_list()
-        self._refresh_studio_selector()
-        self._refresh_quotes_list()
-        self._refresh_profiles_table()
-        self._refresh_method_summary()
+        for k in list(self._built_tabs):
+            self._refresh_tab_data(k)
 
     # =========================================================================
     # TAB 1: GÖRÜŞMELER & KUYRUK
