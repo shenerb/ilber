@@ -3924,7 +3924,7 @@ class ILBERTechV2(ctk.CTk):
             os.makedirs(workspace_dir, exist_ok=True)
             model_path = os.path.join(workspace_dir, "Qwen2.5-3B-Instruct-Q4_K_M.gguf")
 
-            if not os.path.exists(model_path):
+            def _download_qwen_gguf():
                 url = "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
                 part_path = model_path + ".part"
                 req = urllib.request.Request(url, headers={"User-Agent": "ILBERTech/2.1"})
@@ -3936,15 +3936,27 @@ class ILBERTechV2(ctk.CTk):
                         if not chunk:
                             break
                         out_f.write(chunk)
+                if os.path.getsize(part_path) < 1_500_000_000:
+                    raise RuntimeError("Downloaded GGUF model is incomplete.")
                 os.replace(part_path, model_path)
 
-            if self.llm_instance is None:
+            if os.path.exists(model_path) and os.path.getsize(model_path) < 1_500_000_000:
+                try:
+                    os.remove(model_path)
+                except Exception:
+                    pass
+
+            if not os.path.exists(model_path):
+                _download_qwen_gguf()
+
+            def _init_llama_instance():
                 import platform as _plat
                 _use_metal = (_plat.system() == "Darwin" and _plat.machine().lower() in ("arm64", "aarch64"))
                 _n_threads = max(1, (os.cpu_count() or 4) - 1)
+                inst = None
                 if _use_metal:
                     try:
-                        self.llm_instance = Llama(
+                        inst = Llama(
                             model_path=model_path,
                             n_ctx=4096,
                             n_batch=512,
@@ -3953,15 +3965,29 @@ class ILBERTechV2(ctk.CTk):
                             verbose=False,
                         )
                     except Exception:
-                        self.llm_instance = None
-                if self.llm_instance is None:
-                    self.llm_instance = Llama(
+                        inst = None
+                if inst is None:
+                    inst = Llama(
                         model_path=model_path,
                         n_ctx=4096,
                         n_batch=512,
                         n_threads=_n_threads,
                         verbose=False,
                     )
+                return inst
+
+            if self.llm_instance is None:
+                try:
+                    self.llm_instance = _init_llama_instance()
+                except Exception:
+                    # Corrupted or truncated GGUF on disk: remove and re-download once
+                    try:
+                        if os.path.exists(model_path):
+                            os.remove(model_path)
+                    except Exception:
+                        pass
+                    _download_qwen_gguf()
+                    self.llm_instance = _init_llama_instance()
 
             # Preserve line breaks (essential for multiple-choice options A/B/C/D/E and tables!)
             short_text = user_text[:11000]
@@ -4868,7 +4894,7 @@ class ILBERTechV2(ctk.CTk):
                 )))
                 anon_candidates = []
                 _qwen_gguf = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Models", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")
-                if os.path.isfile(_qwen_gguf):
+                if os.path.isfile(_qwen_gguf) and os.path.getsize(_qwen_gguf) >= 1_500_000_000:
                     ai_suggestions = generate_field_ai_suggestions(self._run_llm, diarized_segments)
                 else:
                     ai_suggestions = []
