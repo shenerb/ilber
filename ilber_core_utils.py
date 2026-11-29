@@ -1249,7 +1249,7 @@ def generate_field_ai_suggestions(llm_callable, segments):
         return suggestions
 
     sample_lines = []
-    for idx, seg in enumerate(segments[:40]):
+    for idx, seg in enumerate(segments[:20]):
         sample_lines.append(f"{idx}|[{format_ts_hms(seg['start'])}] {seg['text'].strip()}")
     joined = "\n".join(sample_lines)
 
@@ -1261,7 +1261,7 @@ def generate_field_ai_suggestions(llm_callable, segments):
         '[{"seg_index": 0, "original_word": "yanlış_kelime", "suggested_word": "doğru_öneri", "reason": "bağlam uyumu"}]'
     )
     try:
-        raw = llm_callable(sys_p, joined, max_tokens=500, temperature=0.1)
+        raw = llm_callable(sys_p, joined, max_tokens=300, temperature=0.1)
         m = re.search(r"\[.*\]", raw, flags=re.DOTALL)
         if m:
             arr = json.loads(m.group(0))

@@ -1294,13 +1294,13 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ctk.CTkLabel(row, text=f" {st_lbl} ", fg_color=st_bg, text_color=st_fg, corner_radius=6, font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6)
 
             ctk.CTkButton(
-                row, text="🗑️ Sil", width=65, height=28, fg_color="#FEE2E2", hover_color="#FECACA", text_color="#991B1B",
+                row, text=self.L("🗑️ Sil", "🗑️ Delete", "🗑️ Löschen"), width=75, height=28, fg_color="#FEE2E2", hover_color="#FECACA", text_color="#991B1B",
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda iv_id=iv["id"]: self._on_delete_interview(iv_id)
             ).pack(side="right", padx=(4, 10), pady=8)
 
             ctk.CTkButton(
-                row, text="📂 Klasör", width=80, height=28, fg_color="#E2E8F0", hover_color="#CBD5E1", text_color="#1E293B",
+                row, text=self.L("📂 Klasör", "📂 Folder", "📂 Ordner"), width=85, height=28, fg_color="#E2E8F0", hover_color="#CBD5E1", text_color="#1E293B",
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda r=iv: open_path_crossplatform(self.mgr.abs_path(r["folder_rel"]))
             ).pack(side="right", padx=4, pady=8)
@@ -1312,13 +1312,20 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ).pack(side="right", padx=4, pady=8)
 
             ctk.CTkButton(
-                row, text="🎙️ Stüdyoda Aç", width=115, height=28, fg_color="#2563EB", hover_color="#1D4ED8",
+                row, text=self.L("🎙️ Stüdyoda Aç", "🎙️ Open in Studio", "🎙️ Im Studio öffnen"), width=135, height=28, fg_color="#2563EB", hover_color="#1D4ED8",
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda iv_id=iv["id"]: self._open_in_studio(iv_id)
             ).pack(side="right", padx=4, pady=8)
 
     def _on_delete_interview(self, iv_id: str):
-        if messagebox.askyesno("Görüşmeyi Sil", f"'{iv_id}' görüşmesi ve klasörü silinsin mi?"):
+        if messagebox.askyesno(
+            self.L("Görüşmeyi Sil", "Delete Interview", "Interview löschen"),
+            self.L(
+                f"'{iv_id}' görüşmesi ve klasörü silinsin mi?",
+                f"Delete interview '{iv_id}' and its folder?",
+                f"Interview '{iv_id}' und zugehörigen Ordner löschen?",
+            ),
+        ):
             self.mgr.delete_interview_record(iv_id)
             self.refresh_all()
 
@@ -1408,7 +1415,15 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         segs = self.mgr.load_interview_transcript(iv)
         if not segs:
-            ctk.CTkLabel(self.st_scroll, text="Bu görüşme henüz deşifre edilmedi (Durum: Kuyrukta).", text_color="#94A3B8").pack(pady=40)
+            ctk.CTkLabel(
+                self.st_scroll,
+                text=self.L(
+                    "Bu görüşme henüz deşifre edilmedi (Durum: Kuyrukta).",
+                    "This interview has not been transcribed yet (Status: Queued).",
+                    "Dieses Interview wurde noch nicht transkribiert (Status: Warteschlange).",
+                ),
+                text_color="#94A3B8",
+            ).pack(pady=40)
             return
 
         for idx, s in enumerate(segs):
@@ -2029,7 +2044,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
                 res_txt = str(llm_fn(sys_p, user_p, max_tokens=1600, temperature=0.1))
             except Exception as ex:
-                res_txt = f"❌ Analiz hatası: {ex}"
+                res_txt = self.L(f"❌ Analiz hatası: {ex}", f"❌ Analysis error: {ex}", f"❌ Analysefehler: {ex}")
             self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -2037,14 +2052,17 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
     def _finish_aqda_task(self, text_out: str):
         self.aqda_output.delete("1.0", "end")
         self.aqda_output.insert("1.0", text_out)
-        self.aqda_status.configure(text="✅ Analiz tamamlandı.")
+        self.aqda_status.configure(text=self.L("✅ Analiz tamamlandı.", "✅ Analysis complete.", "✅ Analyse abgeschlossen."))
         for b in self._aqda_btns:
             b.configure(state="normal")
 
     def _export_aqda_docx(self):
         content = self.aqda_output.get("1.0", "end").strip()
         if not content:
-            messagebox.showinfo("Boş", "Önce bir analiz çalıştırın.")
+            messagebox.showinfo(
+                self.L("Boş", "Empty", "Leer"),
+                self.L("Önce bir analiz çalıştırın.", "Please run an analysis first.", "Bitte führen Sie zuerst eine Analyse durch."),
+            )
             return
         from docx import Document
         out_path = os.path.join(self.mgr.project_dir, f"{self.mgr.data.get('project_name')}_AQDA_Analiz.docx")

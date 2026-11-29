@@ -3926,15 +3926,42 @@ class ILBERTechV2(ctk.CTk):
 
             if not os.path.exists(model_path):
                 url = "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
-                urllib.request.urlretrieve(url, model_path)
+                part_path = model_path + ".part"
+                req = urllib.request.Request(url, headers={"User-Agent": "ILBERTech/2.1"})
+                with urllib.request.urlopen(req, timeout=30) as resp_dl, open(part_path, "wb") as out_f:
+                    while True:
+                        if getattr(self, "cancel_requested", False):
+                            raise RuntimeError("__USER_CANCELLED__")
+                        chunk = resp_dl.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                os.replace(part_path, model_path)
 
             if self.llm_instance is None:
-                self.llm_instance = Llama(
-                    model_path=model_path,
-                    n_ctx=8192,
-                    n_threads=max(1, (os.cpu_count() or 4) - 1),
-                    verbose=False,
-                )
+                import platform as _plat
+                _use_metal = (_plat.system() == "Darwin" and _plat.machine().lower() in ("arm64", "aarch64"))
+                _n_threads = max(1, (os.cpu_count() or 4) - 1)
+                if _use_metal:
+                    try:
+                        self.llm_instance = Llama(
+                            model_path=model_path,
+                            n_ctx=4096,
+                            n_batch=512,
+                            n_gpu_layers=-1,
+                            n_threads=_n_threads,
+                            verbose=False,
+                        )
+                    except Exception:
+                        self.llm_instance = None
+                if self.llm_instance is None:
+                    self.llm_instance = Llama(
+                        model_path=model_path,
+                        n_ctx=4096,
+                        n_batch=512,
+                        n_threads=_n_threads,
+                        verbose=False,
+                    )
 
             # Preserve line breaks (essential for multiple-choice options A/B/C/D/E and tables!)
             short_text = user_text[:11000]
@@ -4840,7 +4867,18 @@ class ILBERTechV2(ctk.CTk):
                     "[4] FIELD: KI-Wortvorschläge werden gescannt..."
                 )))
                 anon_candidates = []
-                ai_suggestions = generate_field_ai_suggestions(self._run_llm, diarized_segments)
+                _qwen_gguf = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Models", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")
+                if os.path.isfile(_qwen_gguf):
+                    ai_suggestions = generate_field_ai_suggestions(self._run_llm, diarized_segments)
+                else:
+                    ai_suggestions = []
+                    self.after(0, lambda: self._log(logbox, self.L(
+                        "      -> [BİLGİ] Yerel AI öneri modeli henüz indirilmediği için adım 4 hızlı geçildi.",
+                        "      -> [INFO] Local AI suggestion model not downloaded yet; skipping step 4 to avoid delay.",
+                        "      -> [INFO] Lokales KI-Vorschlagsmodell noch nicht geladen; Schritt 4 übersprungen."
+                    )))
+                if getattr(self, "cancel_requested", False):
+                    raise RuntimeError("__USER_CANCELLED__")
 
                 self.after(0, lambda: self._log(logbox, self.L(
                     "[5] FIELD Araştırmacı Stüdyosu açılıyor (Konuşmacı adlandırma, saha notları ve kelime önerileri)...",
