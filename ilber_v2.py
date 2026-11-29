@@ -1748,42 +1748,20 @@ class ILBERTechV2(ctk.CTk):
         return projects
 
     def _open_field_project_workbench(self, project_dir):
+        """Open a FIELD project directly inside the unified FIELD Studio screen."""
         try:
-            from ilber_field_project import FieldProjectWorkspaceWindow
-
-            if not hasattr(self, "_field_wb_windows"):
-                self._field_wb_windows = {}
-            key = os.path.normpath(os.path.abspath(project_dir))
-            existing = self._field_wb_windows.get(key)
-            if existing is not None:
-                try:
-                    if existing.winfo_exists():
-                        existing.deiconify()
-                        existing.lift()
-                        existing.focus_force()
-                        return
-                except Exception:
-                    pass
-
-            def _trans_wrapper(audio_path, src_lang):
-                lg = self.log_boxes.get("tool_ai_rapor")
-                return self._transcribe_media(audio_path, src_lang, lg, verbatim=True)
-
-            win = FieldProjectWorkspaceWindow(
-                self,
-                project_dir=project_dir,
-                transcribe_fn=_trans_wrapper,
-                diarize_fn=acoustic_diarize_segments,
-                lang_map=LANG_MAP,
-            )
-            self._field_wb_windows[key] = win
-            try:
-                win.after(60, lambda w=win: (w.winfo_exists() and (w.lift(), w.focus_force())))
-            except Exception:
-                pass
+            self.show_page("tool_ai_rapor")
+            ctrls = self.page_controls.get("tool_ai_rapor", {})
+            panel = ctrls.get("_field_studio_panel")
+            if panel is not None:
+                pv = ctrls.get("project_var")
+                if pv is not None:
+                    pv.set(os.path.basename(os.path.normpath(project_dir)))
+                panel.load_project(project_dir)
+                panel._switch_tab("studio")
         except Exception as ex:
             try:
-                messagebox.showerror("FIELD Studio Hatası", f"Proje penceresi açılamadı:\n{ex}")
+                messagebox.showerror("FIELD Studio", f"Proje açılamadı:\n{ex}")
             except Exception:
                 pass
 
@@ -2672,43 +2650,58 @@ class ILBERTechV2(ctk.CTk):
             ).pack(side="left", padx=(0, 8), pady=8)
 
             if seg_type == "FIELD":
-                def _on_open_field_studio(p_var=project_var, p_cmb=project_combo):
-                    try:
-                        sel_p = (p_var.get() or "").strip()
-                        ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
-                        os.makedirs(ws_root, exist_ok=True)
-                        is_auto = (not sel_p) or sel_p.startswith(("Otomatik", "Auto", "Automatisch"))
-                        if is_auto:
-                            existing_dirs = [
-                                os.path.join(ws_root, d)
-                                for d in os.listdir(ws_root)
-                                if os.path.isdir(os.path.join(ws_root, d))
-                            ]
-                            if existing_dirs:
-                                existing_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-                                self._open_field_project_workbench(existing_dirs[0])
-                                return
-                            sel_p = "FIELD_Proje_1"
-                            ws_dir = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace")
-                            self._create_project_dir(ws_dir, "FIELD", sel_p, custom_project_name=sel_p)
-                            p_var.set(sel_p)
-                            p_cmb.configure(values=self._get_section_project_names("FIELD"))
-                        target_dir = os.path.join(ws_root, sel_p)
-                        os.makedirs(target_dir, exist_ok=True)
-                        self._open_field_project_workbench(target_dir)
-                    except Exception as ex:
-                        messagebox.showerror("FIELD Studio", f"Proje açılamadı:\n{ex}")
+                def _resolve_active_field_dir():
+                    sel_p = (project_var.get() or "").strip()
+                    ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
+                    os.makedirs(ws_root, exist_ok=True)
+                    is_auto = (not sel_p) or sel_p.startswith(("Otomatik", "Auto", "Automatisch"))
+                    if is_auto:
+                        existing_dirs = [
+                            os.path.join(ws_root, d)
+                            for d in os.listdir(ws_root)
+                            if os.path.isdir(os.path.join(ws_root, d))
+                        ]
+                        if existing_dirs:
+                            existing_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                            return existing_dirs[0]
+                        sel_p = "FIELD_Proje_1"
+                        ws_dir = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace")
+                        self._create_project_dir(ws_dir, "FIELD", sel_p, custom_project_name=sel_p)
+                        project_var.set(sel_p)
+                        project_combo.configure(values=self._get_section_project_names("FIELD"))
+                    target_dir = os.path.join(ws_root, sel_p)
+                    os.makedirs(target_dir, exist_ok=True)
+                    return target_dir
 
-                ctk.CTkButton(
-                    proj_row,
-                    text=self.L("🧠 Proje & AQDA Stüdyosu", "🧠 Project & AQDA Studio", "🧠 Projekt & AQDA-Studio"),
-                    width=185,
-                    height=32,
-                    fg_color="#7C3AED",
-                    hover_color="#6D28D9",
-                    font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                    command=_on_open_field_studio,
-                ).pack(side="left", padx=(0, 8), pady=8)
+                from ilber_field_project import FieldProjectWorkspacePanel
+                def _trans_wrapper(audio_path, src_lang):
+                    lg = self.log_boxes.get("tool_ai_rapor")
+                    return self._transcribe_media(audio_path, src_lang, lg, verbatim=True)
+
+                _field_panel = FieldProjectWorkspacePanel(
+                    f,
+                    master_app=self,
+                    project_dir=_resolve_active_field_dir(),
+                    transcribe_fn=_trans_wrapper,
+                    diarize_fn=acoustic_diarize_segments,
+                    lang_map=LANG_MAP,
+                    L_fn=self.L,
+                    embedded_transcribe=True,
+                )
+                _field_panel.pack(fill="both", expand=True, padx=20, pady=(2, 8))
+                ctrls["_field_studio_panel"] = _field_panel
+                field_trans_view = _field_panel.t_queue_top
+
+                def _on_field_proj_change(*_):
+                    sel_p = (project_var.get() or "").strip()
+                    if sel_p and not sel_p.startswith(("Otomatik", "Auto", "Automatisch")):
+                        ws_root = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Projects", "FIELD")
+                        t_dir = os.path.join(ws_root, sel_p)
+                        if os.path.isdir(t_dir):
+                            _field_panel.load_project(t_dir)
+                project_var.trace_add("write", _on_field_proj_change)
+            else:
+                field_trans_view = f
 
             ctk.CTkLabel(
                 proj_row,
@@ -2748,7 +2741,7 @@ class ILBERTechV2(ctk.CTk):
             ).pack(side="right", padx=(8, 6), pady=8)
             file_row = None
         else:
-            file_row = ctk.CTkFrame(f, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
+            file_row = ctk.CTkFrame(field_trans_view, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
             file_row.pack(fill="x", padx=25, pady=6)
 
             if seg_type == "CHAT":
@@ -2780,6 +2773,20 @@ class ILBERTechV2(ctk.CTk):
                             preview_names = ", ".join(os.path.basename(x) for x in files_arr[:2])
                             extra = f" (+{len(files_arr) - 2})" if len(files_arr) > 2 else ""
                             file_var.set(f"[{len(files_arr)} {self.L('dosya', 'files', 'Dateien')}] {preview_names}{extra}")
+                        if stype == "FIELD" and ctrls.get("_field_studio_panel") is not None:
+                            fp_panel = ctrls["_field_studio_panel"]
+                            existing_names = {os.path.basename(iv.get("audio_rel", "")) for iv in fp_panel.mgr.data.get("interviews", [])}
+                            try:
+                                spk_n = int(ctrls["f_spks"].get()) if "f_spks" in ctrls else 2
+                            except Exception:
+                                spk_n = 2
+                            for fp_item in files_arr:
+                                if os.path.basename(fp_item) in existing_names:
+                                    continue
+                                next_code = fp_panel.mgr.next_participant_code()
+                                fp_panel.mgr.add_interview_record(fp_item, [next_code], spk_n)
+                                existing_names.add(os.path.basename(fp_item))
+                            fp_panel.refresh_all()
 
             ctk.CTkButton(
                 file_row,
@@ -3081,9 +3088,9 @@ class ILBERTechV2(ctk.CTk):
             ctrls["burn_mp4_var"] = burn_mp4_var
             ctk.CTkCheckBox(g_top, text=self.t("globe_burn_mp4"), variable=burn_mp4_var, font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E293B").pack(side="right", padx=10)
 
-        # FIELD Metadata Form (Date, Location, Participant Code, Consent, Manual Profile Fields, Context, Translation)
+        # FIELD Metadata Form (Date, Location, Participant Code, Consent, Context, Model, Pauses, Translation)
         if seg_type == "FIELD":
-            field_box = ctk.CTkFrame(f, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#FECACA")
+            field_box = ctk.CTkFrame(field_trans_view, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#FECACA")
             field_box.pack(fill="x", padx=25, pady=4)
 
             r1 = ctk.CTkFrame(field_box, fg_color="transparent")
@@ -3095,7 +3102,7 @@ class ILBERTechV2(ctk.CTk):
             f_date.pack(side="left", padx=(0, 10))
 
             ctk.CTkLabel(r1, text=self.t("field_loc"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_loc = ctk.CTkEntry(r1, width=115, height=28, placeholder_text="İstanbul / Saha", fg_color="#F8FAFC")
+            f_loc = ctk.CTkEntry(r1, width=115, height=28, placeholder_text=self.L("İstanbul / Saha", "City / Field Site", "Ort / Feld"), fg_color="#F8FAFC")
             f_loc.pack(side="left", padx=(0, 10))
 
             ctk.CTkLabel(r1, text=self.t("field_pcode"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
@@ -3105,7 +3112,7 @@ class ILBERTechV2(ctk.CTk):
 
             ctk.CTkLabel(r1, text=self.t("field_interviewer"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
             f_inter = ctk.CTkEntry(r1, width=95, height=28, fg_color="#F8FAFC")
-            f_inter.insert(0, "Görüşmeci")
+            f_inter.insert(0, self.L("Görüşmeci", "Interviewer", "Interviewer"))
             f_inter.pack(side="left", padx=(0, 10))
 
             ctk.CTkLabel(r1, text=self.t("field_spk_count"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
@@ -3128,38 +3135,25 @@ class ILBERTechV2(ctk.CTk):
             )
             f_consent.pack(side="left")
 
-            # Row 2: Manual Participant Profile Fields
-            r_prof = ctk.CTkFrame(field_box, fg_color="transparent")
-            r_prof.pack(fill="x", padx=12, pady=(2, 4))
-            ctk.CTkLabel(r_prof, text=self.L("Katılımcı Profili:", "Participant Profile:", "Teilnehmerprofil:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(0, 8))
-
-            f_age = ctk.CTkEntry(r_prof, width=75, height=28, placeholder_text=self.L("Yaş", "Age", "Alter"), fg_color="#F8FAFC")
-            f_age.pack(side="left", padx=(0, 6))
-            f_gender = ctk.CTkEntry(r_prof, width=90, height=28, placeholder_text=self.L("Cinsiyet", "Gender", "Geschlecht"), fg_color="#F8FAFC")
-            f_gender.pack(side="left", padx=(0, 6))
-            f_job = ctk.CTkEntry(r_prof, width=130, height=28, placeholder_text=self.L("Meslek / Rol", "Occupation", "Beruf"), fg_color="#F8FAFC")
-            f_job.pack(side="left", padx=(0, 6))
-            f_edu = ctk.CTkEntry(r_prof, width=115, height=28, placeholder_text=self.L("Eğitim", "Education", "Bildung"), fg_color="#F8FAFC")
-            f_edu.pack(side="left", padx=(0, 6))
-            f_extra_prof = ctk.CTkEntry(r_prof, width=210, height=28, placeholder_text=self.L("Manuel Profil Notu (Özel Alan)", "Manual Profile Info", "Zusatzinfo"), fg_color="#F8FAFC")
-            f_extra_prof.pack(side="left", fill="x", expand=True)
-
+            # Row 2: Context, Model, Pauses, Translation (Participant Profiles are managed in Studio Tab 4)
             r2 = ctk.CTkFrame(field_box, fg_color="transparent")
             r2.pack(fill="x", padx=12, pady=(2, 8))
             ctk.CTkLabel(r2, text=self.t("field_ctx"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 6))
-            f_ctx = ctk.CTkEntry(r2, width=240, height=28, placeholder_text="Görüşme ortamı, gözlemler...", fg_color="#F8FAFC")
+            f_ctx = ctk.CTkEntry(r2, width=240, height=28, placeholder_text=self.L("Görüşme ortamı, gözlemler...", "Interview setting, observations...", "Interview-Umgebung, Notizen..."), fg_color="#F8FAFC")
             f_ctx.pack(side="left", padx=(0, 10))
 
             ctk.CTkLabel(r2, text=self.L("Model:", "Model:", "Modell:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(0, 4))
+            _m_accurate = self.L("Hassas (large-v3-turbo)", "Accurate (large-v3-turbo)", "Präzise (large-v3-turbo)")
+            _m_fast = self.L("Hızlı (medium)", "Fast (medium)", "Schnell (medium)")
             f_model = ctk.CTkOptionMenu(
                 r2,
-                values=["Hassas (large-v3-turbo)", "Hızlı (medium)"],
-                width=175,
+                values=[_m_accurate, _m_fast],
+                width=185,
                 height=28,
                 fg_color="#E0E7FF",
                 text_color="#1E3A8A",
             )
-            f_model.set("Hassas (large-v3-turbo)")
+            f_model.set(_m_accurate)
             f_model.pack(side="left", padx=(0, 10))
 
             f_pause_chk = ctk.BooleanVar(value=False)
@@ -3177,11 +3171,6 @@ class ILBERTechV2(ctk.CTk):
                 "f_inter": f_inter,
                 "f_spks": f_spks,
                 "f_consent": f_consent,
-                "f_age": f_age,
-                "f_gender": f_gender,
-                "f_job": f_job,
-                "f_edu": f_edu,
-                "f_extra_prof": f_extra_prof,
                 "f_ctx": f_ctx,
                 "f_model": f_model,
                 "f_pause_chk": f_pause_chk,
@@ -3190,7 +3179,7 @@ class ILBERTechV2(ctk.CTk):
             })
 
         # Bottom Controls Container (packed at bottom FIRST so it is always visible on any screen size)
-        bottom_area = ctk.CTkFrame(f, fg_color="transparent")
+        bottom_area = ctk.CTkFrame(field_trans_view, fg_color="transparent")
         bottom_area.pack(side="bottom", fill="x", padx=25, pady=(0, 14))
 
         # Live AI Thinking / Processing Status Banner (hidden when idle)
@@ -3223,7 +3212,7 @@ class ILBERTechV2(ctk.CTk):
 
         # Main Log & Output Box (wrap="word" enforced!)
         logbox = ctk.CTkTextbox(
-            f,
+            field_trans_view,
             height=220,
             wrap="word",
             fg_color="#F9FAFB",
@@ -4018,14 +4007,50 @@ class ILBERTechV2(ctk.CTk):
                 llm_failed_completely = True
                 break
 
+            import difflib
+            _meta_phrases = (
+                "this translation is",
+                "a more accurate translation",
+                "the original text",
+                "here is the translation",
+                "translated text:",
+                "cannot be translated",
+            )
+            _de_leak_re = re.compile(
+                r"\b(ich|und|der|die|das|nicht|ist|war|eine|einer|einem|einen|meiner|meinung|als|wenn|oder|mit|für|auf|sind|habe|hatte|wird|indem|gesellschaft|sprache|nach|über|durch|ohne|gegen|schon|sehr|mehr|noch|auch|aber|weil|dass|wie|was|wir|ihr|sie|sich|mir|uns|euch|ihm|ihnen|mein|dein|sein|unser|kein|keine|keinen|keiner|alles|viel|viele|immer|jetzt|dann|ganz|leute|menschen|kind|kinder|freundeskreis|muttersprache|hauptsprache|familie|erstellung|sehnsucht|gearbeitet)\b",
+                re.IGNORECASE,
+            )
+            _en_leak_re = re.compile(
+                r"\b(the|and|that|this|with|for|from|have|has|had|was|were|are|not|but|they|their|which|would|could|should|about|there|where|when|what|who|how)\b",
+                re.IGNORECASE,
+            )
+
+            def _has_source_leak(orig_t, cand_t):
+                c_low = cand_t.lower()
+                if any(mp in c_low for mp in _meta_phrases):
+                    return True
+                if tgt_code not in ("zh", "ja", "ko") and re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", cand_t):
+                    return True
+                if tgt_code != "tr" and any(ch in cand_t for ch in "şŞğĞıİçÇöÖüÜ"):
+                    return True
+                if len(orig_t) > 12 and any(c.isalpha() for c in orig_t):
+                    if difflib.SequenceMatcher(None, orig_t.lower(), c_low).ratio() > 0.55:
+                        return True
+                if tgt_code == "tr" and src_code == "de" and _de_leak_re.search(cand_t):
+                    return True
+                if tgt_code == "tr" and src_code == "en" and _en_leak_re.search(cand_t):
+                    return True
+                return False
+
             parsed = {}
             for line in str(resp).splitlines():
                 m = re.match(r"^\s*\[?(\d+)\]?[\.\):\-]?\s*(.+)$", line.strip())
                 if m:
                     num = int(m.group(1))
                     val = m.group(2).strip()
-                    # Strip accidental echoed speaker prefix like "(Konuşmacı 1):"
+                    # Strip accidental echoed speaker prefix like "(Konuşmacı 1):" or repeated "[1] "
                     val = re.sub(r"^\([^)]{1,30}\)\s*:\s*", "", val).strip()
+                    val = re.sub(r"^\[\d+\]\s*", "", val).strip()
                     if 1 <= num <= len(chunk) and val:
                         parsed[num] = val
 
@@ -4033,26 +4058,7 @@ class ILBERTechV2(ctk.CTk):
                 if idx in parsed:
                     cand = parsed[idx]
                     orig = str(chunk[idx - 1].get("text", "")).strip()
-                    # If target is not Turkish and output still has Turkish-only chars or echoed long source, retry single line
-                    needs_retry = False
-                    cand_low = cand.lower()
-                    _meta_phrases = (
-                        "this translation is",
-                        "a more accurate translation",
-                        "the original text",
-                        "here is the translation",
-                        "translated text:",
-                        "cannot be translated",
-                    )
-                    if any(mp in cand_low for mp in _meta_phrases):
-                        needs_retry = True
-                    elif tgt_code not in ("zh", "ja", "ko") and re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", cand):
-                        needs_retry = True
-                    elif tgt_code != "tr" and any(ch in cand for ch in "şŞğĞıİçÇöÖüÜ"):
-                        needs_retry = True
-                    elif len(orig) > 12 and cand.lower() == orig.lower() and any(c.isalpha() for c in orig):
-                        needs_retry = True
-                    if needs_retry:
+                    if _has_source_leak(orig, cand):
                         single_resp = self._run_llm(
                             f"Translate the following text completely into {tgt_lang_label}. "
                             f"Do NOT include any commentary, notes, explanations, or source-language words. Output ONLY the translation.",
@@ -4061,15 +4067,8 @@ class ILBERTechV2(ctk.CTk):
                             temperature=0.0,
                         )
                         if single_resp and not str(single_resp).startswith("AI Hatasi:"):
-                            s_cand = str(single_resp).strip()
-                            s_low = s_cand.lower()
-                            if any(mp in s_low for mp in _meta_phrases) or (
-                                tgt_code not in ("zh", "ja", "ko")
-                                and re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", s_cand)
-                            ):
-                                cand = ""  # Force M2M100 fallback
-                            else:
-                                cand = s_cand
+                            s_cand = re.sub(r"^\[\d+\]\s*", "", str(single_resp).strip()).strip()
+                            cand = "" if _has_source_leak(orig, s_cand) else s_cand
                         else:
                             cand = ""
                     if cand:
@@ -4891,20 +4890,32 @@ class ILBERTechV2(ctk.CTk):
                     "[6] Generating FIELD Outputs (Verbatim Word, Readable Word, NVivo/MAXQDA/ATLAS.ti)...",
                     "[6] FIELD-Ausgaben (Wortgetreu Word, Lesbar Word, NVivo/MAXQDA/ATLAS.ti) werden erstellt..."
                 )))
-                proj_dir = self._create_project_dir(workspace_dir, "FIELD", f"{p_code}_{base_name}" if p_code else base_name, filepath, custom_project_name=custom_proj)
+                _fp_panel = ctrls.get("_field_studio_panel")
+                _is_auto_proj = (not custom_proj) or str(custom_proj).startswith(("Otomatik", "Auto", "Automatisch"))
+                if _fp_panel is not None and _is_auto_proj:
+                    proj_dir = _fp_panel.mgr.project_dir
+                else:
+                    proj_dir = self._create_project_dir(workspace_dir, "FIELD", f"{p_code}_{base_name}" if p_code else base_name, filepath, custom_project_name=custom_proj)
                 iv_out_dir = proj_dir
                 quote_docx_p = ""
                 prof_docx_p = ""
                 prof_xlsx_p = ""
                 try:
                     from ilber_field_project import FieldProjectManager
-                    fmgr = FieldProjectManager(proj_dir)
+                    fmgr = _fp_panel.mgr if (_fp_panel is not None and os.path.normpath(_fp_panel.mgr.project_dir) == os.path.normpath(proj_dir)) else FieldProjectManager(proj_dir)
                     fmgr.data["language"] = src if src else "Auto"
                     fmgr.data["speaker_count"] = num_spks
-                    actual_code = p_code.strip().upper() if p_code and p_code.strip() else fmgr.next_participant_code()
-                    if actual_code in fmgr.data.get("participants", {}) and any(actual_code in iv.get("participant_codes", []) for iv in fmgr.data.get("interviews", [])):
-                        actual_code = fmgr.next_participant_code()
-                    iv_rec = fmgr.add_interview_record(filepath, [actual_code], num_spks)
+                    src_bname = os.path.basename(filepath)
+                    existing_iv = next((iv for iv in fmgr.data.get("interviews", []) if os.path.basename(iv.get("audio_rel", "")) == src_bname), None)
+                    if existing_iv is not None:
+                        iv_rec = existing_iv
+                        actual_code = (iv_rec.get("participant_codes") or [fmgr.next_participant_code()])[0]
+                    else:
+                        actual_code = p_code.strip().upper() if p_code and p_code.strip() else fmgr.next_participant_code()
+                        if actual_code in fmgr.data.get("participants", {}) and any(actual_code in iv.get("participant_codes", []) for iv in fmgr.data.get("interviews", [])):
+                            actual_code = fmgr.next_participant_code()
+                        iv_rec = fmgr.add_interview_record(filepath, [actual_code], num_spks)
+                    iv_rec["status"] = "ready"
                     iv_out_dir = fmgr.abs_path(iv_rec["folder_rel"])
                     if "Manuel Profil Notu" not in fmgr.data.get("profile_fields", []):
                         fmgr.data.setdefault("profile_fields", []).append("Manuel Profil Notu")
@@ -4933,6 +4944,8 @@ class ILBERTechV2(ctk.CTk):
                     ]
                     iv_rec["status"] = "reviewed"
                     fmgr.save_interview_transcript(iv_rec, iv_blocks, general_note=metadata.get("context", ""))
+                    if _fp_panel is not None:
+                        self.after(0, _fp_panel.refresh_all)
                     quote_docx_p = fmgr.export_interview_quotes_docx(iv_rec, iv_blocks)
                     prof_docx_p, prof_xlsx_p = fmgr.export_participant_profiles()
                     # Advance participant code box for the next recording
@@ -5186,13 +5199,14 @@ if __name__ == "__main__":
         import numpy as np
         wh = _lazy_import_whisper()
         import torch
+        import llama_cpp
         from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
         t_arr = torch.from_numpy(np.zeros(16, dtype=np.float32))
         assert t_arr.shape[0] == 16, "torch.from_numpy bridge failed!"
         assert hasattr(M2M100ForConditionalGeneration, "from_pretrained"), "M2M100 class invalid!"
         ff_res = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
         assert ff_res.returncode == 0, f"Bundled ffmpeg failed: {ff_res.stderr}"
-        print(f"✅ SELFTEST PASSED | NumPy={np.__version__} | PyTorch={torch.__version__} | FFmpeg=OK")
+        print(f"✅ SELFTEST PASSED | NumPy={np.__version__} | PyTorch={torch.__version__} | llama_cpp={llama_cpp.__version__} | FFmpeg=OK")
         sys.exit(0)
 
     app = ILBERTechV2()

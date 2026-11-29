@@ -27,7 +27,7 @@ jobs:
         run: |
           conda install -y -c conda-forge portaudio tk "numpy=1.26.4"
           python -m pip install --upgrade pip
-          python -m pip install --prefer-binary -r requirements_macos.txt
+          python -m pip install --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/metal -r requirements_macos.txt
           python -m pip install --force-reinstall --no-deps "numpy==1.26.4"
 
       - name: Build Apple Silicon .app & .dmg Installer (with Self-Test)
@@ -69,7 +69,7 @@ jobs:
         run: |
           CONDA_SUBDIR=osx-64 conda install -y -c conda-forge python=3.11 portaudio tk "numpy=1.26.4" scipy pillow lxml
           arch -x86_64 python -m pip install --upgrade pip
-          arch -x86_64 python -m pip install --prefer-binary -r requirements_macos.txt
+          arch -x86_64 python -m pip install --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements_macos.txt
           arch -x86_64 python -m pip install --force-reinstall --no-deps "numpy==1.26.4"
 
       - name: Build Intel x86_64 .app & .dmg Installer (with Self-Test)

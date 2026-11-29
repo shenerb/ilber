@@ -4359,6 +4359,15 @@ def _split_prefix_core_suffix(text):
     core = stripped
     suffix = trail_ws
 
+    # Match leading timestamp prefix like '[00:00:32] ' or '00:00:32 '
+    m_ts = re.match(
+        r"^(\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\]\s*|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\s+)(.*)$",
+        core,
+    )
+    if m_ts and m_ts.group(2).strip():
+        prefix += m_ts.group(1)
+        core = m_ts.group(2)
+
     # Match leading list marker: '1. ', '10. ', 'a. ', 'b) ', '• ', '✔ ', '✓ ', '▪ ', '▸ ', '► ', '➢ '
     m_pre = re.match(
         r"^([0-9]{1,2}[\.\)]\s+|[a-zA-Z][\.\)]\s+|[•\-\*✔✓▪▸►➢➤❖]\s*|[0-9]{1,2}\s+(?=[A-ZÇĞİÖŞÜ]))(.*)$",
@@ -4399,6 +4408,8 @@ def _translate_single_segment_smart(raw_text, effective_glossary, m2m_cache):
     # 2. Check if `c_strip` has 'Label : Value' or 'Heading — Detail' structure
     for sep_token in (":", " — ", " – "):
         if sep_token in c_strip:
+            if sep_token == ":" and re.match(r"^\[?\d{1,2}:\d{2}", c_strip):
+                continue
             left_p, right_p = c_strip.split(sep_token, 1)
             left_s = re.sub(r"\s+", " ", left_p.strip())
             right_s = re.sub(r"\s+", " ", right_p.strip())
@@ -4545,6 +4556,8 @@ def translate_texts_high_quality(
         split_done = False
         for sep_token in (":", " — ", " – "):
             if sep_token in c_strip:
+                if sep_token == ":" and re.match(r"^\[?\d{1,2}:\d{2}", c_strip):
+                    continue
                 lp, rp = c_strip.split(sep_token, 1)
                 _queue_m2m(lp)
                 _queue_m2m(rp)

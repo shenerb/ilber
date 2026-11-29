@@ -867,24 +867,22 @@ class FieldProjectManager:
 
 
 # ---------------------------------------------------------------------------
-# Interactive FIELD Project Workbench Window
+# ---------------------------------------------------------------------------
+# Interactive FIELD Project Workbench Panel (Embedded) & Optional Window
 # ---------------------------------------------------------------------------
 
-class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
-    """Full project-based qualitative research studio for FIELD."""
+class FieldProjectWorkspacePanel(ctk.CTkFrame):
+    """Full project-based qualitative research studio for FIELD (embedded inside main UI)."""
 
-    def __init__(self, master_app, project_dir: str, transcribe_fn=None, diarize_fn=None, lang_map=None):
-        super().__init__(master_app)
+    def __init__(self, parent, master_app, project_dir: str, transcribe_fn=None, diarize_fn=None, lang_map=None, L_fn=None, embedded_transcribe=False):
+        super().__init__(parent, fg_color="#F8FAFC", corner_radius=0)
         self.app = master_app
+        self._L_fn = L_fn or getattr(master_app, "L", None)
+        self.embedded_transcribe = embedded_transcribe
         self.mgr = FieldProjectManager(project_dir)
         self.transcribe_fn = transcribe_fn
         self.diarize_fn = diarize_fn
         self.lang_map = lang_map or {"Auto": "auto", "Turkish": "tr", "English": "en", "German": "de"}
-
-        self.title(f"FIELD Proje Çalışma Alanı — {self.mgr.data.get('project_name')}")
-        self.geometry("1120x740")
-        self.minsize(920, 620)
-        self.configure(fg_color="#F8FAFC")
 
         self._active_iv_id = None
         self._block_widgets = []
@@ -894,6 +892,21 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self._built_tabs = set()
 
         self._build_ui()
+        self.refresh_all()
+
+    def L(self, tr_txt: str, en_txt: str, de_txt: str) -> str:
+        if callable(self._L_fn):
+            return self._L_fn(tr_txt, en_txt, de_txt)
+        return tr_txt
+
+    def load_project(self, project_dir: str):
+        norm_new = os.path.normpath(os.path.abspath(project_dir))
+        norm_cur = os.path.normpath(os.path.abspath(self.mgr.project_dir))
+        if norm_new != norm_cur:
+            self.mgr = FieldProjectManager(project_dir)
+            self._active_iv_id = None
+            self._unlocked_ethics = None
+            self._ethics_pw = None
         self.refresh_all()
 
     # ---- Audio Playback Helper (Cross-Platform via FFmpeg + sounddevice) ----
@@ -937,62 +950,25 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         except Exception:
             pass
 
-    # ---- Main Layout ----
+    # ---- Main Layout (Clean Embedded Tab Bar — no redundant header buttons) ----
     def _build_ui(self):
-        # Header Bar
-        hdr = ctk.CTkFrame(self, fg_color="#0F172A", height=64, corner_radius=0)
-        hdr.pack(fill="x")
-        hdr.pack_propagate(False)
-
-        self.hdr_title = ctk.CTkLabel(
-            hdr,
-            text=f"🔬 FIELD Proje: {self.mgr.data.get('project_name')}",
-            font=ctk.CTkFont(family="Segoe UI", size=18, weight="bold"),
-            text_color="#FFFFFF",
-        )
-        self.hdr_title.pack(side="left", padx=20)
-
-        self.hdr_meta = ctk.CTkLabel(
-            hdr,
-            text=f"Dil: {self.mgr.data.get('language')} · Konuşmacı: {self.mgr.data.get('speaker_count')}",
-            font=ctk.CTkFont(size=12),
-            text_color="#94A3B8",
-        )
-        self.hdr_meta.pack(side="left", padx=10)
-
-        ctk.CTkButton(
-            hdr, text="⏹ Sesi Durdur", width=110, height=32, fg_color="#DC2626", hover_color="#B91C1C",
-            font=ctk.CTkFont(size=11, weight="bold"), command=self._stop_audio
-        ).pack(side="right", padx=(6, 16))
-
-        ctk.CTkButton(
-            hdr, text="📦 Taşınabilir Paket (.zip)", width=165, height=32, fg_color="#2563EB", hover_color="#1D4ED8",
-            font=ctk.CTkFont(size=11, weight="bold"), command=self._on_export_zip
-        ).pack(side="right", padx=6)
-
-        ctk.CTkButton(
-            hdr, text="📂 Klasörü Aç", width=110, height=32, fg_color="#334155", hover_color="#475569",
-            font=ctk.CTkFont(size=11, weight="bold"), command=lambda: open_path_crossplatform(self.mgr.project_dir)
-        ).pack(side="right", padx=6)
-
-        # Clean Spacious Navigation Bar (replacing cramped default tab bar)
-        nav_bar = ctk.CTkFrame(self, fg_color="#FFFFFF", height=52, corner_radius=0, border_width=1, border_color="#E2E8F0")
-        nav_bar.pack(fill="x")
+        nav_bar = ctk.CTkFrame(self, fg_color="#FFFFFF", height=48, corner_radius=10, border_width=1, border_color="#E2E8F0")
+        nav_bar.pack(fill="x", padx=6, pady=(2, 6))
         nav_bar.pack_propagate(False)
 
         self._tab_frames = {}
         self._tab_btns = {}
         tab_defs = [
-            ("queue", "1. Görüşmeler & Kuyruk"),
-            ("studio", "2. Deşifre Stüdyosu"),
-            ("quotes", "3. Alıntılar"),
-            ("profiles", "4. Katılımcı Profilleri"),
-            ("search", "5. Arama & Rapor"),
-            ("ethics", "6. Etik Anahtar"),
-            ("aqda", "7. AI Nitel Analiz (AQDA)"),
+            ("queue", self.L("1. Görüşmeler & Kuyruk", "1. Interviews & Queue", "1. Interviews & Warteschlange")),
+            ("studio", self.L("2. Deşifre Stüdyosu", "2. Transcript Studio", "2. Transkript-Studio")),
+            ("quotes", self.L("3. Alıntılar", "3. Quotes", "3. Zitate")),
+            ("profiles", self.L("4. Katılımcı Profilleri", "4. Participant Profiles", "4. Teilnehmerprofile")),
+            ("search", self.L("5. Arama & Rapor", "5. Search & Reports", "5. Suche & Berichte")),
+            ("ethics", self.L("6. Etik Anahtar", "6. Ethics Key", "6. Ethik-Schlüssel")),
+            ("aqda", self.L("7. AI Nitel Analiz (AQDA)", "7. AI Qualitative Analysis (AQDA)", "7. KI-Analyse (AQDA)")),
         ]
         self._tab_container = ctk.CTkFrame(self, fg_color="#F8FAFC", corner_radius=0)
-        self._tab_container.pack(fill="both", expand=True, padx=14, pady=10)
+        self._tab_container.pack(fill="both", expand=True, padx=4, pady=(0, 4))
 
         for key, lbl in tab_defs:
             frame = ctk.CTkFrame(self._tab_container, fg_color="#F8FAFC", corner_radius=0)
@@ -1000,14 +976,14 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             btn = ctk.CTkButton(
                 nav_bar,
                 text=lbl,
-                height=34,
-                corner_radius=10,
+                height=32,
+                corner_radius=8,
                 border_width=1,
                 border_color="#CBD5E1",
-                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                 command=lambda k=key: self._switch_tab(k),
             )
-            btn.pack(side="left", padx=6, pady=9)
+            btn.pack(side="left", padx=4, pady=7)
             self._tab_btns[key] = btn
 
         self.t_queue = self._tab_frames["queue"]
@@ -1061,8 +1037,6 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         self._tab_frames[key].pack(fill="both", expand=True)
 
     def refresh_all(self):
-        self.hdr_title.configure(text=f"🔬 FIELD Proje: {self.mgr.data.get('project_name')}")
-        self.hdr_meta.configure(text=f"Dil: {self.mgr.data.get('language')} · Konuşmacı: {self.mgr.data.get('speaker_count')}")
         for k in list(self._built_tabs):
             self._refresh_tab_data(k)
 
@@ -1070,11 +1044,43 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
     # TAB 1: GÖRÜŞMELER & KUYRUK
     # =========================================================================
     def _build_tab_queue(self):
+        if self.embedded_transcribe:
+            self.t_queue_top = ctk.CTkFrame(self.t_queue, fg_color="transparent")
+            self.t_queue_top.pack(fill="both", expand=True, padx=0, pady=(0, 4))
+
+            hdr_bar = ctk.CTkFrame(self.t_queue, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#E2E8F0")
+            hdr_bar.pack(fill="x", padx=6, pady=(2, 2))
+            ctk.CTkLabel(
+                hdr_bar,
+                text=self.L("📋 Proje Görüşmeleri", "📋 Project Interviews", "📋 Projektinterviews"),
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color="#1E3A8A",
+            ).pack(side="left", padx=12, pady=6)
+            self.q_status_lbl = ctk.CTkLabel(hdr_bar, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color="#2563EB")
+            self.q_status_lbl.pack(side="left", padx=8)
+            ctk.CTkButton(
+                hdr_bar,
+                text=self.L("📥 Hazır Word/TXT Döküm Ekle", "📥 Import Word/TXT", "📥 Word/TXT importieren"),
+                height=28,
+                fg_color="#2563EB",
+                hover_color="#1D4ED8",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._on_import_external_doc,
+            ).pack(side="right", padx=10, pady=5)
+
+            self.q_scroll = ctk.CTkScrollableFrame(self.t_queue, height=130, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#E2E8F0")
+            self.q_scroll.pack(fill="x", padx=6, pady=(2, 4))
+            return
+
         guide = ctk.CTkFrame(self.t_queue, fg_color="#EFF6FF", corner_radius=10, border_width=1, border_color="#BFDBFE")
         guide.pack(fill="x", padx=8, pady=(4, 2))
         ctk.CTkLabel(
             guide,
-            text="Adım 1: Ses/video ekle   ➔   Adım 2: 'Kuyruğu İşle'ye bas   ➔   Adım 3: 'Stüdyoda Aç' ile alıntı & not işaretleyip onayla",
+            text=self.L(
+                "Adım 1: Ses/video ekle   ➔   Adım 2: 'Kuyruğu İşle'ye bas   ➔   Adım 3: 'Stüdyoda Aç' ile alıntı & not işaretleyip onayla",
+                "Step 1: Add audio/video   ➔   Step 2: Click 'Process Queue'   ➔   Step 3: Click 'Open in Studio' to tag quotes & notes",
+                "Schritt 1: Audio/Video hinzufügen   ➔   Schritt 2: 'Warteschlange starten'   ➔   Schritt 3: 'Im Studio öffnen'",
+            ),
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="#1E3A8A",
         ).pack(anchor="w", padx=12, pady=7)
@@ -1136,7 +1142,8 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         except Exception:
             pass
         self.mgr.save()
-        self.hdr_meta.configure(text=f"Dil: {self.mgr.data.get('language')} · Konuşmacı: {self.mgr.data.get('speaker_count')}")
+        if getattr(self, "hdr_meta", None):
+            self.hdr_meta.configure(text=f"Dil: {self.mgr.data.get('language')} · Konuşmacı: {self.mgr.data.get('speaker_count')}")
 
     def _on_add_interviews(self):
         files = filedialog.askopenfilenames(
@@ -1259,12 +1266,20 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             w.destroy()
         ivs = self.mgr.data.get("interviews", [])
         if not ivs:
-            ctk.CTkLabel(self.q_scroll, text="Henüz görüşme eklenmedi. Yukarıdan kayıt veya Word/TXT döküm ekleyin.", text_color="#64748B").pack(pady=40)
+            ctk.CTkLabel(
+                self.q_scroll,
+                text=self.L(
+                    "Henüz görüşme eklenmedi. Yukarıdan kayıt veya Word/TXT döküm ekleyin.",
+                    "No interviews added yet. Select audio/video files above or import a Word/TXT transcript.",
+                    "Noch keine Interviews hinzugefügt. Oben Dateien auswählen oder Word/TXT importieren.",
+                ),
+                text_color="#64748B",
+            ).pack(pady=40)
             return
         status_map = {
-            "queued": ("⏳ Kuyrukta", "#FEF3C7", "#92400E"),
-            "ready": ("📝 İnceleniyor", "#E0F2FE", "#0369A1"),
-            "reviewed": ("✅ Kontrol Edildi", "#D1FAE5", "#065F46"),
+            "queued": (self.L("⏳ Kuyrukta", "⏳ Queued", "⏳ Warteschlange"), "#FEF3C7", "#92400E"),
+            "ready": (self.L("📝 İnceleniyor", "📝 In Review", "📝 In Prüfung"), "#E0F2FE", "#0369A1"),
+            "reviewed": (self.L("✅ Kontrol Edildi", "✅ Reviewed", "✅ Geprüft"), "#D1FAE5", "#065F46"),
         }
         for iv in ivs:
             row = ctk.CTkFrame(self.q_scroll, fg_color="#F8FAFC", corner_radius=10, border_width=1, border_color="#E2E8F0")
@@ -1317,6 +1332,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             self.refresh_all()
 
     def _open_in_studio(self, iv_id: str):
+        self._ensure_tab_built("studio")
         self._active_iv_id = iv_id
         self.st_iv_var.set(iv_id)
         self._load_studio_blocks()
@@ -1329,31 +1345,31 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         bar = ctk.CTkFrame(self.t_studio, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         bar.pack(fill="x", padx=8, pady=6)
 
-        ctk.CTkLabel(bar, text="Görüşme:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(10, 6), pady=8)
+        ctk.CTkLabel(bar, text=self.L("Görüşme:", "Interview:", "Interview:"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(10, 6), pady=8)
         self.st_iv_var = ctk.StringVar(value="")
         self.st_iv_menu = ctk.CTkOptionMenu(bar, variable=self.st_iv_var, values=[""], width=240, height=30, command=lambda _: self._load_studio_blocks())
         self.st_iv_menu.pack(side="left", padx=4, pady=8)
 
         ctk.CTkButton(
-            bar, text="🕵️ Anonimleştirme Öner", height=30, fg_color="#0F766E", hover_color="#115E59",
+            bar, text=self.L("🕵️ Anonimleştirme Öner", "🕵️ Suggest Anonymization", "🕵️ Anonymisierung"), height=30, fg_color="#0F766E", hover_color="#115E59",
             font=ctk.CTkFont(size=11, weight="bold"), command=self._on_suggest_anonymization
         ).pack(side="left", padx=6)
 
         ctk.CTkButton(
-            bar, text="💾 Kaydet & Word Güncelle", height=30, fg_color="#2563EB", hover_color="#1D4ED8",
+            bar, text=self.L("💾 Kaydet & Word Güncelle", "💾 Save & Update Word", "💾 Speichern & Word"), height=30, fg_color="#2563EB", hover_color="#1D4ED8",
             font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._save_studio_blocks(mark_reviewed=False)
         ).pack(side="right", padx=(4, 10))
 
         ctk.CTkButton(
-            bar, text="✅ Kontrol Edildi Onayla", height=30, fg_color="#059669", hover_color="#047857",
+            bar, text=self.L("✅ Kontrol Edildi Onayla", "✅ Mark Reviewed", "✅ Als geprüft markieren"), height=30, fg_color="#059669", hover_color="#047857",
             font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._save_studio_blocks(mark_reviewed=True)
         ).pack(side="right", padx=4)
 
         # General File Field Note
         gn_row = ctk.CTkFrame(self.t_studio, fg_color="#FFFBEB", corner_radius=10, border_width=1, border_color="#FDE68A")
         gn_row.pack(fill="x", padx=8, pady=(0, 6))
-        ctk.CTkLabel(gn_row, text="📌 Dosya Genel Saha Notu:", font=ctk.CTkFont(size=12, weight="bold"), text_color="#92400E").pack(side="left", padx=10, pady=6)
-        self.st_general_note = ctk.CTkEntry(gn_row, height=30, fg_color="#FFFFFF", placeholder_text="Görüşmenin tamamı hakkında genel gözlem ve saha notu...")
+        ctk.CTkLabel(gn_row, text=self.L("📌 Dosya Genel Saha Notu:", "📌 General Field Note:", "📌 Allgemeine Feldnotiz:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#92400E").pack(side="left", padx=10, pady=6)
+        self.st_general_note = ctk.CTkEntry(gn_row, height=30, fg_color="#FFFFFF", placeholder_text=self.L("Görüşmenin tamamı hakkında genel gözlem ve saha notu...", "General observations and field notes for this interview...", "Allgemeine Beobachtungen zu diesem Interview..."))
         self.st_general_note.pack(side="left", fill="x", expand=True, padx=(0, 10), pady=6)
 
         self.st_scroll = ctk.CTkScrollableFrame(self.t_studio, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
@@ -1524,13 +1540,13 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
     def _build_tab_quotes(self):
         top = ctk.CTkFrame(self.t_quotes, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         top.pack(fill="x", padx=8, pady=6)
-        ctk.CTkLabel(top, text="Tema Filtresi:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(12, 6), pady=8)
-        self.qt_filter_entry = ctk.CTkEntry(top, width=220, height=30, placeholder_text="Tema veya katılımcı ara...")
+        ctk.CTkLabel(top, text=self.L("Tema Filtresi:", "Theme Filter:", "Themenfilter:"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(12, 6), pady=8)
+        self.qt_filter_entry = ctk.CTkEntry(top, width=220, height=30, placeholder_text=self.L("Tema veya katılımcı ara...", "Search theme or participant...", "Thema oder Teilnehmer suchen..."))
         self.qt_filter_entry.pack(side="left", padx=4, pady=8)
         self.qt_filter_entry.bind("<KeyRelease>", lambda _: self._refresh_quotes_list())
 
         ctk.CTkButton(
-            top, text="📘 Alıntılar Word (.docx) Oluştur & Aç", height=32, fg_color="#2563EB", hover_color="#1D4ED8",
+            top, text=self.L("📘 Alıntılar Word (.docx) Oluştur & Aç", "📘 Export Quotes (.docx)", "📘 Zitate exportieren (.docx)"), height=32, fg_color="#2563EB", hover_color="#1D4ED8",
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: open_path_crossplatform(self.mgr.export_all_quotes_docx())
         ).pack(side="right", padx=12, pady=8)
@@ -1546,7 +1562,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         if q_filter:
             quotes = [q for q in quotes if q_filter in q["theme"].lower() or q_filter in q["participant"].lower() or q_filter in q["text"].lower()]
         if not quotes:
-            ctk.CTkLabel(self.qt_scroll, text="Henüz alıntı işaretlenmedi. Deşifre Stüdyosu'ndan satırları ⭐ Alıntı olarak işaretleyin.", text_color="#64748B").pack(pady=40)
+            ctk.CTkLabel(self.qt_scroll, text=self.L("Henüz alıntı işaretlenmedi. Deşifre Stüdyosu'ndan satırları ⭐ Alıntı olarak işaretleyin.", "No quotes tagged yet. Mark lines as ⭐ Quote in Transcript Studio.", "Noch keine Zitate markiert."), text_color="#64748B").pack(pady=40)
             return
         for q in quotes:
             row = ctk.CTkFrame(self.qt_scroll, fg_color="#FFFBEB", corner_radius=10, border_width=1, border_color="#FDE68A")
@@ -1569,20 +1585,20 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         top = ctk.CTkFrame(self.t_profiles, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         top.pack(fill="x", padx=8, pady=6)
 
-        ctk.CTkButton(top, text="+ Katılımcı Ekle", width=120, height=30, fg_color="#0F766E", command=self._on_add_participant).pack(side="left", padx=8, pady=8)
-        ctk.CTkButton(top, text="+ Alan (Sütun) Ekle", width=130, height=30, fg_color="#2563EB", command=self._on_add_profile_field).pack(side="left", padx=4, pady=8)
-        ctk.CTkButton(top, text="- Alan Sil", width=90, height=30, fg_color="#64748B", command=self._on_remove_profile_field).pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(top, text=self.L("+ Katılımcı Ekle", "+ Add Participant", "+ Teilnehmer"), width=130, height=30, fg_color="#0F766E", command=self._on_add_participant).pack(side="left", padx=8, pady=8)
+        ctk.CTkButton(top, text=self.L("+ Alan (Sütun) Ekle", "+ Add Field", "+ Feld hinzufügen"), width=130, height=30, fg_color="#2563EB", command=self._on_add_profile_field).pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(top, text=self.L("- Alan Sil", "- Remove Field", "- Feld entfernen"), width=100, height=30, fg_color="#64748B", command=self._on_remove_profile_field).pack(side="left", padx=4, pady=8)
 
         ctk.CTkButton(
-            top, text="📊 Excel (.xlsx) Çıkar", width=140, height=30, fg_color="#059669",
+            top, text=self.L("📊 Excel (.xlsx) Çıkar", "📊 Export Excel (.xlsx)", "📊 Excel (.xlsx)"), width=140, height=30, fg_color="#059669",
             font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_profiles("xlsx")
         ).pack(side="right", padx=8, pady=8)
         ctk.CTkButton(
-            top, text="📘 Word (.docx) Çıkar", width=140, height=30, fg_color="#1D4ED8",
+            top, text=self.L("📘 Word (.docx) Çıkar", "📘 Export Word (.docx)", "📘 Word (.docx)"), width=140, height=30, fg_color="#1D4ED8",
             font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_profiles("docx")
         ).pack(side="right", padx=4, pady=8)
         ctk.CTkButton(
-            top, text="💾 Profilleri Kaydet", width=130, height=30, fg_color="#7C3AED",
+            top, text=self.L("💾 Profilleri Kaydet", "💾 Save Profiles", "💾 Profile speichern"), width=130, height=30, fg_color="#7C3AED",
             font=ctk.CTkFont(size=11, weight="bold"), command=self._save_profiles_from_ui
         ).pack(side="right", padx=4, pady=8)
 
@@ -1597,13 +1613,13 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         fields = self.mgr.data.get("profile_fields", [])
         parts = self.mgr.data.get("participants", {})
         if not parts:
-            ctk.CTkLabel(self.prof_scroll, text="Henüz katılımcı yok. Görüşme eklediğinizde veya '+ Katılımcı Ekle' dediğinizde burada kodlu olarak açılır.", text_color="#64748B").pack(pady=40)
+            ctk.CTkLabel(self.prof_scroll, text=self.L("Henüz katılımcı yok. Görüşme eklediğinizde veya '+ Katılımcı Ekle' dediğinizde burada kodlu olarak açılır.", "No participants yet. Add an interview or click '+ Add Participant'.", "Noch keine Teilnehmer vorhanden."), text_color="#64748B").pack(pady=40)
             return
 
         hdr = ctk.CTkFrame(self.prof_scroll, fg_color="#F1F5F9")
         hdr.pack(fill="x", padx=6, pady=4)
-        ctk.CTkLabel(hdr, text="Kod", width=70, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=6, pady=6)
-        ctk.CTkLabel(hdr, text="Onam Durumu", width=140, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=6)
+        ctk.CTkLabel(hdr, text=self.L("Kod", "Code", "Code"), width=70, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=6, pady=6)
+        ctk.CTkLabel(hdr, text=self.L("Onam Durumu", "Consent Status", "Einwilligung"), width=140, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=6)
         for fld in fields:
             ctk.CTkLabel(hdr, text=fld, width=130, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=6)
 
@@ -1684,7 +1700,7 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         ).pack(side="right", padx=10, pady=8)
 
         ctk.CTkButton(
-            ms_box, text="📘 Yöntem Özeti (.docx)", height=32, fg_color="#2563EB",
+            ms_box, text=self.L("📘 Yöntem Özeti (.docx)", "📘 Method Summary (.docx)", "📘 Methodenbericht (.docx)"), height=32, fg_color="#2563EB",
             font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: open_path_crossplatform(self.mgr.export_method_summary_docx())
         ).pack(side="right", padx=4, pady=8)
@@ -1692,13 +1708,13 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
         # Search + Custom Report Bar
         sr_bar = ctk.CTkFrame(self.t_search, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         sr_bar.pack(fill="x", padx=8, pady=4)
-        self.sr_entry = ctk.CTkEntry(sr_bar, width=320, height=32, placeholder_text="Proje içinde kelime, tema veya not ara...")
+        self.sr_entry = ctk.CTkEntry(sr_bar, width=320, height=32, placeholder_text=self.L("Proje içinde kelime, tema veya not ara...", "Search keyword, theme, or note in project...", "Suchbegriff, Thema oder Notiz..."))
         self.sr_entry.pack(side="left", padx=10, pady=8)
         self.sr_entry.bind("<Return>", lambda _: self._on_search_project())
-        ctk.CTkButton(sr_bar, text="🔍 Ara", width=80, height=32, fg_color="#0F766E", command=self._on_search_project).pack(side="left", padx=4)
+        ctk.CTkButton(sr_bar, text=self.L("🔍 Ara", "🔍 Search", "🔍 Suchen"), width=80, height=32, fg_color="#0F766E", command=self._on_search_project).pack(side="left", padx=4)
 
-        ctk.CTkButton(sr_bar, text="📕 Seçili PDF Rapor", height=32, fg_color="#DC2626", font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_custom_report("pdf")).pack(side="right", padx=10)
-        ctk.CTkButton(sr_bar, text="📘 Seçili Word Rapor", height=32, fg_color="#1D4ED8", font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_custom_report("docx")).pack(side="right", padx=4)
+        ctk.CTkButton(sr_bar, text=self.L("📕 Seçili PDF Rapor", "📕 Selected PDF Report", "📕 PDF-Bericht"), height=32, fg_color="#DC2626", font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_custom_report("pdf")).pack(side="right", padx=10)
+        ctk.CTkButton(sr_bar, text=self.L("📘 Seçili Word Rapor", "📘 Selected Word Report", "📘 Word-Bericht"), height=32, fg_color="#1D4ED8", font=ctk.CTkFont(size=11, weight="bold"), command=lambda: self._on_export_custom_report("docx")).pack(side="right", padx=4)
 
         self.sr_scroll = ctk.CTkScrollableFrame(self.t_search, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         self.sr_scroll.pack(fill="both", expand=True, padx=8, pady=4)
@@ -1870,7 +1886,11 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             top_bar,
-            text="🧠 AQDA Nitel Analiz Motoru (%100 Offline — Yerel Yapay Zeka)",
+            text=self.L(
+                "🧠 AQDA Nitel Analiz Motoru (%100 Offline — Yerel Yapay Zeka)",
+                "🧠 AQDA Qualitative Analysis Engine (100% Offline Local AI)",
+                "🧠 AQDA Qualitative Analyse-Engine (100% Offline Lokale KI)",
+            ),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#1E3A8A",
         ).pack(anchor="w", padx=14, pady=(10, 4))
@@ -1880,10 +1900,10 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
 
         self._aqda_btns = []
         actions = [
-            ("🏷️ Otomatik Kod Önerisi", "#2563EB", lambda: self._run_aqda_task("suggest")),
-            ("🌳 Hiyerarşik Tema Ağacı", "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
-            ("🔍 Tutarlılık Kontrolü", "#D97706", lambda: self._run_aqda_task("consistency")),
-            ("📖 Codebook (Kod Kitabı)", "#059669", lambda: self._run_aqda_task("codebook")),
+            (self.L("🏷️ Otomatik Kod Önerisi", "🏷️ Auto Code Suggestions", "🏷️ Code-Vorschläge"), "#2563EB", lambda: self._run_aqda_task("suggest")),
+            (self.L("🌳 Hiyerarşik Tema Ağacı", "🌳 Theme Hierarchy", "🌳 Themen-Hierarchie"), "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
+            (self.L("🔍 Tutarlılık Kontrolü", "🔍 Consistency Audit", "🔍 Konsistenzprüfung"), "#D97706", lambda: self._run_aqda_task("consistency")),
+            (self.L("📖 Codebook (Kod Kitabı)", "📖 Codebook", "📖 Codebuch"), "#059669", lambda: self._run_aqda_task("codebook")),
         ]
         for txt, col, cmd in actions:
             b = ctk.CTkButton(btn_row, text=txt, height=34, fg_color=col, font=ctk.CTkFont(size=12, weight="bold"), command=cmd)
@@ -1896,19 +1916,35 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             height=34,
             fg_color="#0F766E",
             font=ctk.CTkFont(size=12, weight="bold"),
-            command=lambda: messagebox.showinfo("REFI-QDA Hazır", f"NVivo / MAXQDA / ATLAS.ti / AQDA uyumlu paket oluşturuldu:\n{self.mgr.export_refi_qda_qdpx()}"),
+            command=lambda: messagebox.showinfo(
+                self.L("REFI-QDA Hazır", "REFI-QDA Ready", "REFI-QDA Bereit"),
+                self.L(
+                    f"NVivo / MAXQDA / ATLAS.ti / AQDA uyumlu paket oluşturuldu:\n{self.mgr.export_refi_qda_qdpx()}",
+                    f"REFI-QDA package exported for NVivo / MAXQDA / ATLAS.ti / AQDA:\n{self.mgr.export_refi_qda_qdpx()}",
+                    f"REFI-QDA-Paket für NVivo / MAXQDA / ATLAS.ti / AQDA erstellt:\n{self.mgr.export_refi_qda_qdpx()}",
+                ),
+            ),
         ).pack(side="right", padx=4)
 
         ctk.CTkButton(
             btn_row,
-            text="📘 Word'e Aktar (.docx)",
+            text=self.L("📘 Word'e Aktar (.docx)", "📘 Export Word (.docx)", "📘 Word-Export (.docx)"),
             height=34,
             fg_color="#1D4ED8",
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._export_aqda_docx,
         ).pack(side="right", padx=4)
 
-        self.aqda_status = ctk.CTkLabel(self.t_aqda, text="Hazır. Proje görüşmeleri üzerinde analiz başlatmak için yukarıdan bir araç seçin.", font=ctk.CTkFont(size=12), text_color="#475569")
+        self.aqda_status = ctk.CTkLabel(
+            self.t_aqda,
+            text=self.L(
+                "Hazır. Proje görüşmeleri üzerinde analiz başlatmak için yukarıdan bir araç seçin.",
+                "Ready. Select an analysis tool above to analyze project interviews.",
+                "Bereit. Wählen Sie oben ein Analyse-Werkzeug für Ihre Projektinterviews.",
+            ),
+            font=ctk.CTkFont(size=12),
+            text_color="#475569",
+        )
         self.aqda_status.pack(anchor="w", padx=12, pady=(2, 4))
 
         self.aqda_output = ctk.CTkTextbox(self.t_aqda, font=ctk.CTkFont(family="Segoe UI", size=12), fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1")
@@ -2018,3 +2054,23 @@ class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
             doc.add_paragraph(line)
         doc.save(out_path)
         open_path_crossplatform(out_path)
+
+
+class FieldProjectWorkspaceWindow(ctk.CTkToplevel):
+    """Optional standalone window wrapper around FieldProjectWorkspacePanel."""
+
+    def __init__(self, master_app, project_dir: str, transcribe_fn=None, diarize_fn=None, lang_map=None):
+        super().__init__(master_app)
+        self.title("FIELD Proje & AQDA Stüdyosu")
+        self.geometry("1120x740")
+        self.minsize(920, 620)
+        self.configure(fg_color="#F8FAFC")
+        self.panel = FieldProjectWorkspacePanel(
+            self,
+            master_app=master_app,
+            project_dir=project_dir,
+            transcribe_fn=transcribe_fn,
+            diarize_fn=diarize_fn,
+            lang_map=lang_map,
+        )
+        self.panel.pack(fill="both", expand=True)

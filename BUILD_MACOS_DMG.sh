@@ -16,11 +16,12 @@ python -c "
 import numpy as np
 import torch
 import whisper
+import llama_cpp
 import imageio_ffmpeg
 from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
 t = torch.from_numpy(np.zeros(8, dtype=np.float32))
 assert t.shape[0] == 8, 'torch.from_numpy failed!'
-print('✅ Python Ortami Dogrulandi -> NumPy:', np.__version__, '| PyTorch:', torch.__version__, '| Static FFmpeg:', imageio_ffmpeg.get_ffmpeg_exe())
+print('✅ Python Ortami Dogrulandi -> NumPy:', np.__version__, '| PyTorch:', torch.__version__, '| llama_cpp:', llama_cpp.__version__, '| Static FFmpeg:', imageio_ffmpeg.get_ffmpeg_exe())
 "
 
 # 1. Generate macOS .icns icon from ilber_logo.jpg using macOS built-in sips + iconutil
@@ -69,6 +70,7 @@ python -m PyInstaller --noconfirm --onedir --windowed --name "ILBERTech_Platform
     --collect-all "faster_whisper" \
     --collect-all "ctranslate2" \
     --collect-all "sherpa_onnx" \
+    --collect-all "llama_cpp" \
     --collect-all "sounddevice" \
     --collect-all "_sounddevice_data" \
     --collect-data "whisper" \
@@ -90,6 +92,7 @@ python -m PyInstaller --noconfirm --onedir --windowed --name "ILBERTech_Platform
     --copy-metadata "filelock" \
     --copy-metadata "pyyaml" \
     --copy-metadata "sentencepiece" \
+    --copy-metadata "llama-cpp-python" \
     --copy-metadata "openai-whisper" \
     --hidden-import "ilber_core_utils" \
     --hidden-import "ilber_ui_dialogs" \
@@ -110,6 +113,7 @@ python -m PyInstaller --noconfirm --onedir --windowed --name "ILBERTech_Platform
     --hidden-import "tiktoken_ext.openai_public" \
     --hidden-import "transformers" \
     --hidden-import "sentencepiece" \
+    --hidden-import "llama_cpp" \
     --hidden-import "docx" \
     --hidden-import "pptx" \
     --hidden-import "openpyxl" \
