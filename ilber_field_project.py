@@ -12,6 +12,7 @@ Project-based qualitative research management:
 
 import os
 import re
+import time
 import json
 import hmac
 import hashlib
@@ -699,10 +700,113 @@ class FieldProjectManager:
     def export_custom_report(self, selected_quotes: list, selected_notes: list, title: str, fmt: str = "docx") -> str:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         safe_title = title.strip() or f"FIELD Rapor — {self.data.get('project_name')}"
+        meta_line = f"Proje: {self.data.get('project_name')} | Tarih: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}"
+
+        if str(fmt).lower() == "pdf":
+            from PIL import Image, ImageDraw, ImageFont
+
+            out_path = os.path.join(self.project_dir, f"FIELD_Rapor_{stamp}.pdf")
+            page_w, page_h = 1240, 1754  # A4 @ 150 DPI
+            margin_x, margin_y = 90, 90
+            max_w = page_w - 2 * margin_x
+
+            def _pick_font(size: int, bold: bool = False):
+                cands = (
+                    [
+                        "C:/Windows/Fonts/arialbd.ttf",
+                        "C:/Windows/Fonts/segoeuib.ttf",
+                        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                        "/Library/Fonts/Arial Bold.ttf",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    ]
+                    if bold
+                    else [
+                        "C:/Windows/Fonts/arial.ttf",
+                        "C:/Windows/Fonts/segoeui.ttf",
+                        "/System/Library/Fonts/Supplemental/Arial.ttf",
+                        "/Library/Fonts/Arial.ttf",
+                        "/System/Library/Fonts/Helvetica.ttc",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    ]
+                )
+                for fp in cands:
+                    if os.path.isfile(fp):
+                        try:
+                            return ImageFont.truetype(fp, size=size)
+                        except Exception:
+                            pass
+                return ImageFont.load_default()
+
+            f_title = _pick_font(34, bold=True)
+            f_h1 = _pick_font(24, bold=True)
+            f_bold = _pick_font(20, bold=True)
+            f_reg = _pick_font(20, bold=False)
+            f_meta = _pick_font(17, bold=False)
+
+            pages = []
+            cur_img = Image.new("RGB", (page_w, page_h), "#FFFFFF")
+            draw = ImageDraw.Draw(cur_img)
+            y = margin_y
+
+            def _new_page():
+                nonlocal cur_img, draw, y
+                pages.append(cur_img)
+                cur_img = Image.new("RGB", (page_w, page_h), "#FFFFFF")
+                draw = ImageDraw.Draw(cur_img)
+                y = margin_y
+
+            def _wrap_lines(text_val: str, font_obj):
+                lines = []
+                for para in str(text_val or "").splitlines() or [""]:
+                    words = para.split(" ")
+                    cur = ""
+                    for w in words:
+                        test = f"{cur} {w}".strip() if cur else w
+                        if draw.textlength(test, font=font_obj) <= max_w:
+                            cur = test
+                        else:
+                            if cur:
+                                lines.append(cur)
+                            cur = w
+                    if cur:
+                        lines.append(cur)
+                return lines or [""]
+
+            def _draw_block(text_val: str, font_obj, color: str = "#0F172A", line_gap: int = 10, after_gap: int = 12):
+                nonlocal y
+                line_h = int(getattr(font_obj, "size", 20) * 1.35) + line_gap
+                for ln in _wrap_lines(text_val, font_obj):
+                    if y + line_h > page_h - margin_y:
+                        _new_page()
+                    draw.text((margin_x, y), ln, font=font_obj, fill=color)
+                    y += line_h
+                y += after_gap
+
+            _draw_block(safe_title, f_title, color="#1E3A8A", after_gap=8)
+            _draw_block(meta_line, f_meta, color="#475569", after_gap=20)
+            draw.line([(margin_x, y - 10), (page_w - margin_x, y - 10)], fill="#CBD5E1", width=2)
+
+            if selected_quotes:
+                _draw_block("Seçilen Alıntılar", f_h1, color="#1E40AF", after_gap=10)
+                for q in selected_quotes:
+                    hdr_t = f"[{q['participant']} · {format_ts_hms(q['start'])} · {q['theme']}]"
+                    _draw_block(hdr_t, f_bold, color="#0F766E", after_gap=2)
+                    _draw_block(q["text"], f_reg, color="#0F172A", after_gap=14)
+
+            if selected_notes:
+                _draw_block("Seçilen Saha Notları", f_h1, color="#1E40AF", after_gap=10)
+                for n in selected_notes:
+                    _draw_block(f"[{n['label']}]", f_bold, color="#B45309", after_gap=2)
+                    _draw_block(n["note"], f_reg, color="#0F172A", after_gap=14)
+
+            pages.append(cur_img)
+            pages[0].save(out_path, "PDF", resolution=150.0, save_all=True, append_images=pages[1:])
+            return out_path
+
         out_path = os.path.join(self.project_dir, f"FIELD_Rapor_{stamp}.docx")
         doc = docx.Document()
         doc.add_heading(safe_title, 0)
-        doc.add_paragraph(f"Proje: {self.data.get('project_name')} | Tarih: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        doc.add_paragraph(meta_line)
         if selected_quotes:
             doc.add_heading("Seçilen Alıntılar", level=1)
             for q in selected_quotes:
@@ -890,6 +994,13 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self._ethics_pw = None
         self._is_queue_running = False
         self._built_tabs = set()
+        self._playing_btn = None
+        self._playing_btn_label = ""
+        self._playing_token = 0
+        self._playing_started_at = 0.0
+        self._playing_base_offset = 0.0
+        self._playing_total_dur = 0.0
+        self._paused_offsets = {}
 
         self._build_ui()
         self.refresh_all()
@@ -910,45 +1021,113 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self.refresh_all()
 
     # ---- Audio Playback Helper (Cross-Platform via FFmpeg + sounddevice) ----
-    def _play_audio_slice(self, audio_rel: str, start_sec: float, duration_sec: float = 12.0):
+    def _reset_playing_btn_ui(self):
+        btn = self._playing_btn
+        lbl = self._playing_btn_label
+        self._playing_btn = None
+        self._playing_btn_label = ""
+        if btn is not None:
+            try:
+                if btn.winfo_exists():
+                    btn.configure(text=lbl or "▶ 00:00:00", fg_color="#0F766E", hover_color="#115E59")
+            except Exception:
+                pass
+
+    def _toggle_audio_slice(self, btn, base_ts_label: str, audio_rel: str, start_sec: float, duration_sec: float):
+        # If this exact segment is currently playing -> Pause and remember offset
+        if self._playing_btn is btn:
+            if self._playing_started_at > 0.0:
+                elapsed = max(0.0, time.monotonic() - self._playing_started_at)
+                new_off = self._playing_base_offset + elapsed
+                if new_off < max(0.2, self._playing_total_dur - 0.15):
+                    self._paused_offsets[btn] = new_off
+                else:
+                    self._paused_offsets.pop(btn, None)
+            self._stop_audio()
+            return
+
         abs_audio = self.mgr.abs_path(audio_rel)
         if not abs_audio or not os.path.isfile(abs_audio):
-            messagebox.showwarning("Ses Bulunamadı", "Bu görüşmeye ait ses dosyası bulunamadı.")
+            messagebox.showwarning(
+                self.L("Ses Bulunamadı", "Audio Not Found", "Audio nicht gefunden"),
+                self.L("Bu görüşmeye ait ses dosyası bulunamadı.", "Audio file for this interview was not found.", "Audiodatei für dieses Interview wurde nicht gefunden."),
+            )
             return
+
+        # Stop any other playing segment first
+        self._stop_audio()
+
+        seg_dur = max(0.3, float(duration_sec or 0.0))
+        resume_off = float(self._paused_offsets.get(btn, 0.0))
+        if resume_off >= seg_dur - 0.15:
+            resume_off = 0.0
+            self._paused_offsets.pop(btn, None)
+
+        play_start = max(0.0, float(start_sec) + resume_off)
+        rem_dur = max(0.2, seg_dur - resume_off)
+
+        self._playing_token += 1
+        my_token = self._playing_token
+        self._playing_btn = btn
+        self._playing_btn_label = f"▶ {base_ts_label}"
+        self._playing_base_offset = resume_off
+        self._playing_total_dur = seg_dur
+        self._playing_started_at = 0.0
+
+        try:
+            if btn.winfo_exists():
+                btn.configure(text=f"⏸ {base_ts_label}", fg_color="#B45309", hover_color="#92400E")
+        except Exception:
+            pass
 
         def _worker():
             try:
-                import numpy as np
                 import sounddevice as sd
                 from scipy.io import wavfile
                 import tempfile
 
-                sd.stop()
                 tmp_wav = os.path.join(tempfile.gettempdir(), "ilber_field_slice.wav")
                 creationflags = 0x08000000 if os.name == "nt" else 0
                 subprocess.run(
                     [
-                        "ffmpeg", "-y", "-ss", str(max(0.0, float(start_sec))),
-                        "-t", str(duration_sec), "-i", abs_audio,
+                        "ffmpeg", "-y", "-ss", str(play_start),
+                        "-t", str(rem_dur), "-i", abs_audio,
                         "-ar", "16000", "-ac", "1", tmp_wav,
                     ],
                     capture_output=True,
                     creationflags=creationflags,
                 )
+                if my_token != self._playing_token:
+                    return
                 if os.path.isfile(tmp_wav):
                     fs, data = wavfile.read(tmp_wav)
+                    if my_token != self._playing_token or len(data) == 0:
+                        return
+                    self._playing_started_at = time.monotonic()
                     sd.play(data, fs)
+                    sd.wait()
+                    if my_token == self._playing_token:
+                        # Finished naturally to the end of this segment
+                        self._paused_offsets.pop(btn, None)
+                        self.after(0, self._reset_playing_btn_ui)
             except Exception as ex:
-                self.after(0, lambda m=str(ex): messagebox.showerror("Ses Oynatma Hatası", m))
+                if my_token == self._playing_token:
+                    self.after(0, self._reset_playing_btn_ui)
+                    self.after(0, lambda m=str(ex): messagebox.showerror(
+                        self.L("Ses Oynatma Hatası", "Audio Playback Error", "Audiowiedergabefehler"), m
+                    ))
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _stop_audio(self):
+        self._playing_token += 1
+        self._playing_started_at = 0.0
         try:
             import sounddevice as sd
             sd.stop()
         except Exception:
             pass
+        self._reset_playing_btn_ui()
 
     # ---- Main Layout (Clean Embedded Tab Bar — no redundant header buttons) ----
     def _build_ui(self):
@@ -1402,6 +1581,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         return None
 
     def _load_studio_blocks(self):
+        self._stop_audio()
+        self._paused_offsets.clear()
         for w in self.st_scroll.winfo_children():
             w.destroy()
         self._block_widgets = []
@@ -1436,12 +1617,24 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             left.pack_propagate(False)
 
             audio_rel = iv.get("audio_rel", "")
-            ctk.CTkButton(
-                left, text=f"▶ {format_ts_hms(float(s.get('start', 0.0)))}", width=135, height=28,
+            seg_start = float(s.get("start", 0.0))
+            seg_end = float(s.get("end", 0.0))
+            if seg_end > seg_start:
+                seg_dur = max(0.3, seg_end - seg_start)
+            elif idx + 1 < len(segs) and float(segs[idx + 1].get("start", 0.0)) > seg_start:
+                seg_dur = max(0.3, float(segs[idx + 1].get("start", 0.0)) - seg_start)
+            else:
+                seg_dur = 5.0
+            ts_label = format_ts_hms(seg_start)
+            play_btn = ctk.CTkButton(
+                left, text=f"▶ {ts_label}", width=135, height=28,
                 fg_color="#0F766E" if audio_rel else "#94A3B8", hover_color="#115E59",
                 font=ctk.CTkFont(size=11, weight="bold"),
-                command=lambda ar=audio_rel, st=float(s.get("start", 0.0)): self._play_audio_slice(ar, st)
-            ).pack(pady=(2, 4))
+            )
+            play_btn.configure(
+                command=lambda b=play_btn, lbl=ts_label, ar=audio_rel, st=seg_start, dur=seg_dur: self._toggle_audio_slice(b, lbl, ar, st, dur)
+            )
+            play_btn.pack(pady=(2, 4))
 
             spk_e = ctk.CTkEntry(left, width=135, height=26, fg_color="#FFFFFF", font=ctk.CTkFont(size=11, weight="bold"))
             spk_e.insert(0, str(s.get("speaker", "")))
@@ -1586,11 +1779,14 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             hdr.pack(fill="x", padx=10, pady=(6, 2))
             ctk.CTkLabel(hdr, text=f" {q['participant']} ", fg_color="#EDE9FE", text_color="#5B21B6", corner_radius=6, font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(0, 6))
             ctk.CTkLabel(hdr, text=f"🏷️ {q['theme']}", fg_color="#DBEAFE", text_color="#1E40AF", corner_radius=6, font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=4)
-            ctk.CTkButton(
-                hdr, text=f"▶ {format_ts_hms(q['start'])} Dinle", width=115, height=26, fg_color="#0F766E", hover_color="#115E59",
+            q_ts_lbl = f"{format_ts_hms(q['start'])} {self.L('Dinle', 'Listen', 'Anhören')}"
+            q_dur = max(0.3, float(q.get("end", 0.0)) - float(q.get("start", 0.0))) if float(q.get("end", 0.0)) > float(q.get("start", 0.0)) else 12.0
+            q_btn = ctk.CTkButton(
+                hdr, text=f"▶ {q_ts_lbl}", width=115, height=26, fg_color="#0F766E", hover_color="#115E59",
                 font=ctk.CTkFont(size=11, weight="bold"),
-                command=lambda ar=q["audio_rel"], st=q["start"]: self._play_audio_slice(ar, st)
-            ).pack(side="right")
+            )
+            q_btn.configure(command=lambda b=q_btn, lbl=q_ts_lbl, ar=q["audio_rel"], st=q["start"], dur=q_dur: self._toggle_audio_slice(b, lbl, ar, st, dur))
+            q_btn.pack(side="right")
             ctk.CTkLabel(row, text=q["text"], font=ctk.CTkFont(size=12), text_color="#0F172A", wraplength=1050, justify="left").pack(anchor="w", padx=12, pady=(2, 6))
 
     # =========================================================================
@@ -1781,10 +1977,12 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         for h in hits:
             row = ctk.CTkFrame(self.sr_scroll, fg_color="#F8FAFC", corner_radius=8)
             row.pack(fill="x", padx=8, pady=3)
-            ctk.CTkButton(
-                row, text=f"▶ {format_ts_hms(h['start'])}", width=85, height=26, fg_color="#0F766E",
-                command=lambda ar=h["audio_rel"], st=h["start"]: self._play_audio_slice(ar, st)
-            ).pack(side="left", padx=8, pady=6)
+            h_ts_lbl = format_ts_hms(h["start"])
+            h_btn = ctk.CTkButton(
+                row, text=f"▶ {h_ts_lbl}", width=85, height=26, fg_color="#0F766E", hover_color="#115E59",
+            )
+            h_btn.configure(command=lambda b=h_btn, lbl=h_ts_lbl, ar=h["audio_rel"], st=h["start"]: self._toggle_audio_slice(b, lbl, ar, st, 12.0))
+            h_btn.pack(side="left", padx=8, pady=6)
             ctk.CTkLabel(row, text=f"[{h['participant']} · {h['kind']}] {h['snippet'][:140]}", font=ctk.CTkFont(size=12), anchor="w").pack(side="left", fill="x", expand=True, padx=6)
 
     def _on_export_custom_report(self, fmt: str):
