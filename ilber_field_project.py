@@ -162,6 +162,7 @@ class FieldProjectManager:
     DEFAULT_PROFILE_FIELDS = ["Yaş", "Cinsiyet", "Meslek / Rol", "Eğitim", "Bölge / Mahalle"]
 
     def __init__(self, project_dir: str):
+        self._lock = threading.RLock()
         self.project_dir = os.path.abspath(project_dir)
         self.interviews_dir = self.project_dir
         os.makedirs(self.interviews_dir, exist_ok=True)
@@ -177,6 +178,7 @@ class FieldProjectManager:
                 d.setdefault("project_name", os.path.basename(self.project_dir))
                 d.setdefault("language", "Auto")
                 d.setdefault("speaker_count", 2)
+                d.setdefault("analysis_mode", "descriptive")
                 d.setdefault("profile_fields", list(self.DEFAULT_PROFILE_FIELDS))
                 d.setdefault("participants", {})
                 d.setdefault("interviews", [])
@@ -188,6 +190,7 @@ class FieldProjectManager:
             "created_at": datetime.datetime.now().isoformat(),
             "language": "Auto",
             "speaker_count": 2,
+            "analysis_mode": "descriptive",
             "profile_fields": list(self.DEFAULT_PROFILE_FIELDS),
             "participants": {},
             "interviews": [],
@@ -196,21 +199,24 @@ class FieldProjectManager:
         return d
 
     def save(self, data=None):
-        if data is not None:
-            self.data = data
-        with open(self.project_json_path, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
-        # Keep .ilber_meta.json synced for My Projects & History cards
-        try:
-            meta_p = os.path.join(self.project_dir, ".ilber_meta.json")
-            with open(meta_p, "w", encoding="utf-8") as mf:
-                json.dump({
-                    "section": "FIELD",
-                    "project": self.data.get("project_name", os.path.basename(self.project_dir)),
-                    "updated_at": datetime.datetime.now().isoformat(),
-                }, mf, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+        with self._lock:
+            if data is not None:
+                self.data = data
+            tmp_p = self.project_json_path + ".tmp"
+            with open(tmp_p, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_p, self.project_json_path)
+            # Keep .ilber_meta.json synced for My Projects & History cards
+            try:
+                meta_p = os.path.join(self.project_dir, ".ilber_meta.json")
+                with open(meta_p, "w", encoding="utf-8") as mf:
+                    json.dump({
+                        "section": "FIELD",
+                        "project": self.data.get("project_name", os.path.basename(self.project_dir)),
+                        "updated_at": datetime.datetime.now().isoformat(),
+                    }, mf, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
 
     def next_participant_code(self) -> str:
         existing = set(self.data.get("participants", {}).keys())
@@ -427,34 +433,68 @@ class FieldProjectManager:
                 pass
         return []
 
+    def save_interview_json_only(self, iv_rec: dict, segments: list, general_note: str = None):
+        """Fast thread-safe JSON save for instant UI responsiveness."""
+        with self._lock:
+            if general_note is not None:
+                iv_rec["general_note"] = general_note
+            if segments:
+                iv_rec["duration_sec"] = max(float(iv_rec.get("duration_sec", 0.0)), float(segments[-1].get("end", 0.0)))
+            tp = self.abs_path(iv_rec["transcript_rel"])
+            os.makedirs(os.path.dirname(tp), exist_ok=True)
+            tmp_tp = tp + ".tmp"
+            with open(tmp_tp, "w", encoding="utf-8") as f:
+                json.dump(segments, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_tp, tp)
+            self.save()
+
+    def export_interview_artifacts(self, iv_rec: dict, segments: list):
+        """Generate all Word/Excel/TXT outputs for an interview (safe to run in background thread)."""
+        with self._lock:
+            np_path = self.abs_path(iv_rec["notes_rel"])
+            with open(np_path, "w", encoding="utf-8") as nf:
+                nf.write(f"Proje: {self.data.get('project_name')}\n")
+                nf.write(f"Katılımcı Kodları: {', '.join(iv_rec.get('participant_codes', []))}\n")
+                nf.write(f"Durum: {iv_rec.get('status')}\n")
+                nf.write("=" * 55 + "\n")
+                nf.write(f"GENEL SAHA NOTU:\n{iv_rec.get('general_note', '').strip() or '(Not girilmedi)'}\n")
+                nf.write("=" * 55 + "\nSATIR NOTLARI:\n")
+                for s in segments:
+                    if str(s.get("note", "")).strip():
+                        nf.write(f"[{format_ts_hms(s['start'])}] ({s.get('speaker', '')}): {s['note'].strip()}\n")
+
+            self.export_interview_docx(iv_rec, segments)
+            self.export_interview_quotes_docx(iv_rec, segments)
+            try:
+                self.export_participant_profiles()
+            except Exception:
+                pass
+            try:
+                from ilber_core_utils import export_field_outputs
+                iv_dir = self.abs_path(iv_rec["folder_rel"])
+                b_name = str(iv_rec.get("field_export_base") or os.path.basename(iv_rec.get("audio_rel", "")) or iv_rec["id"])
+                meta = dict(iv_rec.get("field_metadata") or {})
+                meta.setdefault("date", datetime.datetime.now().strftime("%Y-%m-%d"))
+                meta.setdefault("location", "-")
+                meta["participant_code"] = ", ".join(iv_rec.get("participant_codes", [])) or iv_rec["id"]
+                meta.setdefault("interviewer", "Görüşmeci")
+                meta["duration"] = format_ts_hms(float(iv_rec.get("duration_sec", 0.0)))
+                meta["context"] = str(iv_rec.get("general_note", "") or "-")
+                export_field_outputs(
+                    workspace_dir=self.project_dir,
+                    base_name=b_name,
+                    metadata=meta,
+                    segments=segments,
+                    suggestions=[],
+                    anon_candidates=[],
+                    output_dir=iv_dir,
+                )
+            except Exception:
+                pass
+
     def save_interview_transcript(self, iv_rec: dict, segments: list, general_note: str = None):
-        if general_note is not None:
-            iv_rec["general_note"] = general_note
-        if segments:
-            iv_rec["duration_sec"] = max(float(iv_rec.get("duration_sec", 0.0)), float(segments[-1].get("end", 0.0)))
-        tp = self.abs_path(iv_rec["transcript_rel"])
-        os.makedirs(os.path.dirname(tp), exist_ok=True)
-        with open(tp, "w", encoding="utf-8") as f:
-            json.dump(segments, f, ensure_ascii=False, indent=2)
-
-        # Save field_notes.txt inside the interview folder
-        np_path = self.abs_path(iv_rec["notes_rel"])
-        with open(np_path, "w", encoding="utf-8") as nf:
-            nf.write(f"Proje: {self.data.get('project_name')}\n")
-            nf.write(f"Katılımcı Kodları: {', '.join(iv_rec.get('participant_codes', []))}\n")
-            nf.write(f"Durum: {iv_rec.get('status')}\n")
-            nf.write("=" * 55 + "\n")
-            nf.write(f"GENEL SAHA NOTU:\n{iv_rec.get('general_note', '').strip() or '(Not girilmedi)'}\n")
-            nf.write("=" * 55 + "\nSATIR NOTLARI:\n")
-            for s in segments:
-                if str(s.get("note", "")).strip():
-                    nf.write(f"[{format_ts_hms(s['start'])}] ({s.get('speaker', '')}): {s['note'].strip()}\n")
-
-        # Export interview Word (.docx) with highlighted quotes + Word comments for field notes
-        self.export_interview_docx(iv_rec, segments)
-        # Export this participant's quotes directly inside their own subfolder (K01/, K02/...)
-        self.export_interview_quotes_docx(iv_rec, segments)
-        self.save()
+        self.save_interview_json_only(iv_rec, segments, general_note=general_note)
+        self.export_interview_artifacts(iv_rec, segments)
 
     def export_interview_quotes_docx(self, iv_rec: dict, segments: list) -> str:
         """Export marked quotes for a single interview directly inside its own participant subfolder."""
@@ -994,6 +1034,10 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self._ethics_pw = None
         self._is_queue_running = False
         self._built_tabs = set()
+        self._active_tab_key = "queue"
+        self._studio_all_segments = []
+        self._studio_page = 0
+        self._studio_page_size = 50
         self._playing_btn = None
         self._playing_btn_label = ""
         self._playing_token = 0
@@ -1001,6 +1045,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self._playing_base_offset = 0.0
         self._playing_total_dur = 0.0
         self._paused_offsets = {}
+        self._on_mode_loaded_cb = None
 
         self._build_ui()
         self.refresh_all()
@@ -1010,6 +1055,20 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             return self._L_fn(tr_txt, en_txt, de_txt)
         return tr_txt
 
+    def get_analysis_mode(self) -> str:
+        m = str(self.mgr.data.get("analysis_mode") or "descriptive").strip().lower()
+        return "content" if m == "content" else "descriptive"
+
+    def set_analysis_mode(self, mode: str):
+        norm = "content" if str(mode or "").strip().lower() == "content" else "descriptive"
+        if self.mgr.data.get("analysis_mode") != norm:
+            self.mgr.data["analysis_mode"] = norm
+            self.mgr.save()
+        if "studio" in self._built_tabs:
+            self._load_studio_blocks()
+        if "aqda" in self._built_tabs:
+            self._refresh_aqda_view()
+
     def load_project(self, project_dir: str):
         norm_new = os.path.normpath(os.path.abspath(project_dir))
         norm_cur = os.path.normpath(os.path.abspath(self.mgr.project_dir))
@@ -1018,6 +1077,11 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             self._active_iv_id = None
             self._unlocked_ethics = None
             self._ethics_pw = None
+        if callable(self._on_mode_loaded_cb):
+            try:
+                self._on_mode_loaded_cb(self.get_analysis_mode())
+            except Exception:
+                pass
         self.refresh_all()
 
     # ---- Audio Playback Helper (Cross-Platform via FFmpeg + sounddevice) ----
@@ -1192,20 +1256,26 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 self._built_tabs.add(key)
                 self._refresh_tab_data(key)
 
-    def _refresh_tab_data(self, key: str):
+    def _refresh_tab_data(self, key: str, skip_studio_reload: bool = False):
         if key == "queue":
             self._refresh_queue_list()
         elif key == "studio":
-            self._refresh_studio_selector()
+            self._refresh_studio_selector(reload_blocks=not skip_studio_reload)
         elif key == "quotes":
             self._refresh_quotes_list()
         elif key == "profiles":
             self._refresh_profiles_table()
         elif key == "search":
             self._refresh_method_summary()
+        elif key == "aqda":
+            self._refresh_aqda_view()
 
     def _switch_tab(self, key: str):
+        self._active_tab_key = key
+        already_built = key in self._built_tabs
         self._ensure_tab_built(key)
+        if already_built and key in ("quotes", "profiles", "search", "aqda"):
+            self._refresh_tab_data(key)
         for k, fr in self._tab_frames.items():
             fr.pack_forget()
             b = self._tab_btns[k]
@@ -1215,9 +1285,12 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 b.configure(fg_color="#F1F5F9", text_color="#334155", border_color="#CBD5E1", hover_color="#E2E8F0")
         self._tab_frames[key].pack(fill="both", expand=True)
 
-    def refresh_all(self):
+    def refresh_all(self, skip_studio_reload: bool = False):
         for k in list(self._built_tabs):
-            self._refresh_tab_data(k)
+            if k == "studio" and (skip_studio_reload or (self._active_tab_key == "studio" and self._block_widgets)):
+                self._refresh_tab_data("studio", skip_studio_reload=True)
+            else:
+                self._refresh_tab_data(k)
 
     # =========================================================================
     # TAB 1: GÖRÜŞMELER & KUYRUK
@@ -1558,10 +1631,30 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self.st_general_note = ctk.CTkEntry(gn_row, height=30, fg_color="#FFFFFF", placeholder_text=self.L("Görüşmenin tamamı hakkında genel gözlem ve saha notu...", "General observations and field notes for this interview...", "Allgemeine Beobachtungen zu diesem Interview..."))
         self.st_general_note.pack(side="left", fill="x", expand=True, padx=(0, 10), pady=6)
 
+        # Compact Pagination & Async Save Status Bar
+        pg_row = ctk.CTkFrame(self.t_studio, fg_color="#F1F5F9", corner_radius=8)
+        pg_row.pack(fill="x", padx=8, pady=(0, 4))
+        self.st_btn_prev = ctk.CTkButton(
+            pg_row, text=self.L("◀ Önceki", "◀ Prev", "◀ Zurück"), width=85, height=26,
+            fg_color="#FFFFFF", hover_color="#E2E8F0", text_color="#1E293B", border_width=1, border_color="#CBD5E1",
+            font=ctk.CTkFont(size=11, weight="bold"), command=self._prev_studio_page,
+        )
+        self.st_btn_prev.pack(side="left", padx=(8, 4), pady=4)
+        self.st_page_lbl = ctk.CTkLabel(pg_row, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color="#334155")
+        self.st_page_lbl.pack(side="left", padx=6)
+        self.st_btn_next = ctk.CTkButton(
+            pg_row, text=self.L("Sonraki ▶", "Next ▶", "Weiter ▶"), width=85, height=26,
+            fg_color="#FFFFFF", hover_color="#E2E8F0", text_color="#1E293B", border_width=1, border_color="#CBD5E1",
+            font=ctk.CTkFont(size=11, weight="bold"), command=self._next_studio_page,
+        )
+        self.st_btn_next.pack(side="left", padx=4, pady=4)
+        self.st_save_status_lbl = ctk.CTkLabel(pg_row, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F766E")
+        self.st_save_status_lbl.pack(side="right", padx=10)
+
         self.st_scroll = ctk.CTkScrollableFrame(self.t_studio, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         self.st_scroll.pack(fill="both", expand=True, padx=8, pady=4)
 
-    def _refresh_studio_selector(self):
+    def _refresh_studio_selector(self, reload_blocks: bool = True):
         ids = [iv["id"] for iv in self.mgr.data.get("interviews", [])]
         if not ids:
             self.st_iv_menu.configure(values=["(Görüşme Yok)"])
@@ -1570,8 +1663,10 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self.st_iv_menu.configure(values=ids)
         if self._active_iv_id not in ids:
             self._active_iv_id = ids[0]
+            reload_blocks = True
         self.st_iv_var.set(self._active_iv_id)
-        self._load_studio_blocks()
+        if reload_blocks:
+            self._load_studio_blocks()
 
     def _get_active_interview(self):
         iv_id = self.st_iv_var.get()
@@ -1580,15 +1675,32 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 return iv
         return None
 
+    def _prev_studio_page(self):
+        if self._studio_page > 0:
+            self._sync_current_page_to_memory()
+            self._studio_page -= 1
+            self._render_studio_page()
+
+    def _next_studio_page(self):
+        total = len(self._studio_all_segments)
+        max_page = max(0, (total - 1) // self._studio_page_size)
+        if self._studio_page < max_page:
+            self._sync_current_page_to_memory()
+            self._studio_page += 1
+            self._render_studio_page()
+
     def _load_studio_blocks(self):
         self._stop_audio()
         self._paused_offsets.clear()
-        for w in self.st_scroll.winfo_children():
-            w.destroy()
-        self._block_widgets = []
+        self._studio_all_segments = []
+        self._studio_page = 0
         iv = self._get_active_interview()
         if not iv:
-            ctk.CTkLabel(self.st_scroll, text="İncelemek için önce bir görüşme ekleyin veya kuyruğu çalıştırın.", text_color="#64748B").pack(pady=40)
+            for w in self.st_scroll.winfo_children():
+                w.destroy()
+            self._block_widgets = []
+            self.st_page_lbl.configure(text="")
+            ctk.CTkLabel(self.st_scroll, text=self.L("İncelemek için önce bir görüşme ekleyin veya kuyruğu çalıştırın.", "Add an interview or run the queue first.", "Bitte zuerst ein Interview hinzufügen."), text_color="#64748B").pack(pady=40)
             return
         self._active_iv_id = iv["id"]
         self.st_general_note.delete(0, "end")
@@ -1596,6 +1708,10 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         segs = self.mgr.load_interview_transcript(iv)
         if not segs:
+            for w in self.st_scroll.winfo_children():
+                w.destroy()
+            self._block_widgets = []
+            self.st_page_lbl.configure(text="")
             ctk.CTkLabel(
                 self.st_scroll,
                 text=self.L(
@@ -1607,7 +1723,39 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ).pack(pady=40)
             return
 
-        for idx, s in enumerate(segs):
+        self._studio_all_segments = [dict(s) for s in segs]
+        self._render_studio_page()
+
+    def _render_studio_page(self):
+        self._stop_audio()
+        self._paused_offsets.clear()
+        for w in self.st_scroll.winfo_children():
+            w.destroy()
+        self._block_widgets = []
+
+        iv = self._get_active_interview()
+        segs = self._studio_all_segments
+        if not iv or not segs:
+            return
+
+        total = len(segs)
+        total_pages = max(1, (total + self._studio_page_size - 1) // self._studio_page_size)
+        self._studio_page = max(0, min(self._studio_page, total_pages - 1))
+        start_i = self._studio_page * self._studio_page_size
+        end_i = min(total, start_i + self._studio_page_size)
+
+        self.st_page_lbl.configure(
+            text=self.L(
+                f"Sayfa {self._studio_page + 1} / {total_pages}  ({start_i + 1}-{end_i} / {total} satır)",
+                f"Page {self._studio_page + 1} / {total_pages}  ({start_i + 1}-{end_i} / {total} lines)",
+                f"Seite {self._studio_page + 1} / {total_pages}  ({start_i + 1}-{end_i} / {total} Zeilen)",
+            )
+        )
+        self.st_btn_prev.configure(state="normal" if self._studio_page > 0 else "disabled")
+        self.st_btn_next.configure(state="normal" if self._studio_page < total_pages - 1 else "disabled")
+
+        for idx in range(start_i, end_i):
+            s = segs[idx]
             blk = ctk.CTkFrame(self.st_scroll, fg_color="#F8FAFC", corner_radius=10, border_width=1, border_color="#E2E8F0")
             blk.pack(fill="x", padx=6, pady=4)
 
@@ -1654,55 +1802,163 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     text_color="#B45309",
                 ).pack(anchor="w", pady=(2, 0))
 
-            # Right column: Quote toggle + Theme + Line Field Note
-            right = ctk.CTkFrame(blk, fg_color="transparent", width=260)
+            # Right column: Coding controls based on active analysis_mode
+            analysis_mode = self.get_analysis_mode()
+            right = ctk.CTkFrame(blk, fg_color="transparent", width=360 if analysis_mode == "content" else 285)
             right.pack(side="right", fill="y", padx=8, pady=6)
             right.pack_propagate(False)
 
             q_var = ctk.BooleanVar(value=bool(s.get("is_quote", False)))
-            top_r = ctk.CTkFrame(right, fg_color="transparent")
-            top_r.pack(fill="x")
-            ctk.CTkCheckBox(top_r, text="⭐ Alıntı", variable=q_var, width=85, font=ctk.CTkFont(size=11, weight="bold"), text_color="#B45309").pack(side="left")
-            theme_e = ctk.CTkEntry(top_r, height=24, width=145, placeholder_text="Tema (örn: Göç)", fg_color="#FFFFFF", font=ctk.CTkFont(size=11))
-            theme_e.insert(0, str(s.get("quote_theme", "")))
-            theme_e.pack(side="right")
+            code_e = None
+            cat_e = None
+            _lbl_font = ctk.CTkFont(size=10, weight="bold")
 
-            note_e = ctk.CTkEntry(right, height=28, placeholder_text="Satır saha notu...", fg_color="#FFFBEB", font=ctk.CTkFont(size=11))
-            note_e.insert(0, str(s.get("note", "")))
-            note_e.pack(fill="x", pady=(6, 0))
+            if analysis_mode == "content":
+                top_c = ctk.CTkFrame(right, fg_color="transparent")
+                top_c.pack(fill="x")
+                ctk.CTkLabel(top_c, text=self.L("Kod:", "Code:", "Code:"), font=_lbl_font, text_color="#334155").pack(side="left", padx=(0, 3))
+                code_e = ctk.CTkEntry(
+                    top_c, height=24, width=120,
+                    placeholder_text=self.L("Kod...", "Code...", "Code..."),
+                    fg_color="#FFFFFF", font=ctk.CTkFont(size=11),
+                )
+                if str(s.get("code_label", "")).strip():
+                    code_e.insert(0, str(s.get("code_label", "")))
+                code_e.pack(side="left", padx=(0, 6))
+
+                ctk.CTkLabel(top_c, text=self.L("Kat.:", "Cat.:", "Kat.:"), font=_lbl_font, text_color="#334155").pack(side="left", padx=(0, 3))
+                cat_e = ctk.CTkEntry(
+                    top_c, height=24, width=120,
+                    placeholder_text=self.L("Kategori...", "Category...", "Kategorie..."),
+                    fg_color="#FFFFFF", font=ctk.CTkFont(size=11),
+                )
+                if str(s.get("category_label", "")).strip():
+                    cat_e.insert(0, str(s.get("category_label", "")))
+                cat_e.pack(side="right")
+
+                mid_c = ctk.CTkFrame(right, fg_color="transparent")
+                mid_c.pack(fill="x", pady=(4, 0))
+                ctk.CTkLabel(mid_c, text=self.L("Tema:", "Theme:", "Thema:"), font=_lbl_font, text_color="#334155").pack(side="left", padx=(0, 3))
+                theme_e = ctk.CTkEntry(
+                    mid_c, height=24, width=190,
+                    placeholder_text=self.L("Tema (örn: Göç)", "Theme (e.g. Migration)", "Thema (z.B. Migration)"),
+                    fg_color="#FFFFFF", font=ctk.CTkFont(size=11),
+                )
+                if str(s.get("quote_theme", "")).strip():
+                    theme_e.insert(0, str(s.get("quote_theme", "")))
+                theme_e.pack(side="left")
+                ctk.CTkCheckBox(
+                    mid_c, text=self.L("⭐ Alıntı", "⭐ Quote", "⭐ Zitat"),
+                    variable=q_var, width=80, font=ctk.CTkFont(size=11, weight="bold"), text_color="#B45309",
+                ).pack(side="right")
+            else:
+                top_r = ctk.CTkFrame(right, fg_color="transparent")
+                top_r.pack(fill="x")
+                ctk.CTkCheckBox(
+                    top_r, text=self.L("⭐ Alıntı", "⭐ Quote", "⭐ Zitat"),
+                    variable=q_var, width=80, font=ctk.CTkFont(size=11, weight="bold"), text_color="#B45309",
+                ).pack(side="left")
+                theme_e = ctk.CTkEntry(
+                    top_r, height=24, width=140,
+                    placeholder_text=self.L("Tema (örn: Göç)", "Theme (e.g. Migration)", "Thema (z.B. Migration)"),
+                    fg_color="#FFFFFF", font=ctk.CTkFont(size=11),
+                )
+                if str(s.get("quote_theme", "")).strip():
+                    theme_e.insert(0, str(s.get("quote_theme", "")))
+                theme_e.pack(side="right")
+                ctk.CTkLabel(top_r, text=self.L("Tema:", "Theme:", "Thema:"), font=_lbl_font, text_color="#334155").pack(side="right", padx=(4, 3))
+
+            note_row = ctk.CTkFrame(right, fg_color="transparent")
+            note_row.pack(fill="x", pady=(4, 0))
+            ctk.CTkLabel(note_row, text=self.L("Not:", "Note:", "Notiz:"), font=_lbl_font, text_color="#92400E").pack(side="left", padx=(0, 4))
+            note_e = ctk.CTkEntry(
+                note_row, height=25,
+                placeholder_text=self.L("Satır saha notu...", "Line field note...", "Zeilen-Feldnotiz..."),
+                fg_color="#FFFBEB", font=ctk.CTkFont(size=11),
+            )
+            if str(s.get("note", "")).strip():
+                note_e.insert(0, str(s.get("note", "")))
+            note_e.pack(side="left", fill="x", expand=True)
 
             self._block_widgets.append({
+                "seg_idx": idx,
                 "base": s,
                 "speaker": spk_e,
                 "text": txt_box,
                 "is_quote": q_var,
                 "theme": theme_e,
+                "code": code_e,
+                "category": cat_e,
                 "note": note_e,
             })
 
-    def _collect_studio_segments(self):
-        updated = []
+    def _sync_current_page_to_memory(self):
         for bw in self._block_widgets:
-            s = dict(bw["base"])
+            idx = bw.get("seg_idx")
+            if idx is None or idx >= len(self._studio_all_segments):
+                continue
+            s = dict(self._studio_all_segments[idx])
             s["speaker"] = bw["speaker"].get().strip()
             s["text"] = bw["text"].get("1.0", "end-1c").strip()
             s["is_quote"] = bool(bw["is_quote"].get())
             s["quote_theme"] = bw["theme"].get().strip()
+            if bw.get("code") is not None:
+                s["code_label"] = bw["code"].get().strip()
+            if bw.get("category") is not None:
+                s["category_label"] = bw["category"].get().strip()
             s["note"] = bw["note"].get().strip()
-            updated.append(s)
-        return updated
+            self._studio_all_segments[idx] = s
+
+    def _collect_studio_segments(self):
+        self._sync_current_page_to_memory()
+        return [dict(s) for s in self._studio_all_segments]
 
     def _save_studio_blocks(self, mark_reviewed=False):
         iv = self._get_active_interview()
-        if not iv or not self._block_widgets:
+        if not iv or not self._studio_all_segments:
             return
         segs = self._collect_studio_segments()
         if mark_reviewed:
             iv["status"] = "reviewed"
-        self.mgr.save_interview_transcript(iv, segs, general_note=self.st_general_note.get().strip())
-        self.refresh_all()
-        msg = "Görüşme 'Kontrol Edildi' olarak onaylandı ve Word/Alıntı dosyaları güncellendi." if mark_reviewed else "Deşifre, alıntılar ve saha notları kaydedildi."
-        messagebox.showinfo("Kaydedildi", msg)
+        gen_note = self.st_general_note.get().strip()
+
+        # 1) Fast synchronous JSON save (takes a few ms, never blocks UI)
+        self.mgr.save_interview_json_only(iv, segs, general_note=gen_note)
+        self.st_save_status_lbl.configure(
+            text=self.L(
+                "⏳ Kaydedildi — Word/Excel dosyaları arka planda güncelleniyor...",
+                "⏳ Saved — Updating Word/Excel files in background...",
+                "⏳ Gespeichert — Word/Excel-Dateien werden im Hintergrund aktualisiert...",
+            ),
+            text_color="#B45309",
+        )
+
+        # 2) Heavy Word/Excel/TXT generation in background thread so UI stays 100% responsive
+        def _bg_export():
+            try:
+                self.mgr.export_interview_artifacts(iv, segs)
+                self.after(0, lambda: self._on_studio_bg_export_done(mark_reviewed, None))
+            except Exception as ex:
+                self.after(0, lambda m=str(ex): self._on_studio_bg_export_done(mark_reviewed, m))
+
+        threading.Thread(target=_bg_export, daemon=True).start()
+
+    def _on_studio_bg_export_done(self, mark_reviewed: bool, err_msg):
+        if err_msg:
+            self.st_save_status_lbl.configure(
+                text=self.L(f"⚠️ Dosya güncelleme hatası: {err_msg}", f"⚠️ Export error: {err_msg}", f"⚠️ Exportfehler: {err_msg}"),
+                text_color="#DC2626",
+            )
+            return
+        self.refresh_all(skip_studio_reload=True)
+        self.st_save_status_lbl.configure(
+            text=self.L(
+                "✅ Kontrol Edildi & Tüm Dosyalar Güncellendi" if mark_reviewed else "✅ Kaydedildi & Tüm Dosyalar Güncellendi",
+                "✅ Marked Reviewed & All Files Updated" if mark_reviewed else "✅ Saved & All Files Updated",
+                "✅ Geprüft & Alle Dateien aktualisiert" if mark_reviewed else "✅ Gespeichert & Alle Dateien aktualisiert",
+            ),
+            text_color="#059669",
+        )
 
     def _on_suggest_anonymization(self):
         if not self._block_widgets:
@@ -2097,8 +2353,11 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         top_bar = ctk.CTkFrame(self.t_aqda, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         top_bar.pack(fill="x", padx=8, pady=6)
 
+        hdr_row = ctk.CTkFrame(top_bar, fg_color="transparent")
+        hdr_row.pack(fill="x", padx=14, pady=(10, 4))
+
         ctk.CTkLabel(
-            top_bar,
+            hdr_row,
             text=self.L(
                 "🧠 AQDA Nitel Analiz Motoru (%100 Offline — Yerel Yapay Zeka)",
                 "🧠 AQDA Qualitative Analysis Engine (100% Offline Local AI)",
@@ -2106,12 +2365,35 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#1E3A8A",
-        ).pack(anchor="w", padx=14, pady=(10, 4))
+        ).pack(side="left")
+
+        self.aqda_mode_badge = ctk.CTkLabel(
+            hdr_row,
+            text="",
+            fg_color="#EEF2FF",
+            text_color="#3730A3",
+            corner_radius=8,
+            padx=10,
+            pady=3,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.aqda_mode_badge.pack(side="right")
 
         btn_row = ctk.CTkFrame(top_bar, fg_color="transparent")
         btn_row.pack(fill="x", padx=12, pady=(2, 10))
 
-        self._aqda_btns = []
+        self.btn_aqda_summary = ctk.CTkButton(
+            btn_row,
+            text="",
+            height=34,
+            fg_color="#0284C7",
+            hover_color="#0369A1",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._render_aqda_structured_summary,
+        )
+        self.btn_aqda_summary.pack(side="left", padx=4)
+
+        self._aqda_btns = [self.btn_aqda_summary]
         actions = [
             (self.L("🏷️ Otomatik Kod Önerisi", "🏷️ Auto Code Suggestions", "🏷️ Code-Vorschläge"), "#2563EB", lambda: self._run_aqda_task("suggest")),
             (self.L("🌳 Hiyerarşik Tema Ağacı", "🌳 Theme Hierarchy", "🌳 Themen-Hierarchie"), "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
@@ -2162,6 +2444,151 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         self.aqda_output = ctk.CTkTextbox(self.t_aqda, font=ctk.CTkFont(family="Segoe UI", size=12), fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1")
         self.aqda_output.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self._refresh_aqda_view()
+
+    def _refresh_aqda_view(self):
+        if "aqda" not in self._built_tabs and not hasattr(self, "aqda_mode_badge"):
+            return
+        mode = self.get_analysis_mode()
+        if mode == "content":
+            self.aqda_mode_badge.configure(
+                text=self.L("📊 Mod: İçeriksel Analiz (Tümevarım)", "📊 Mode: Content Analysis (Inductive)", "📊 Modus: Inhaltsanalyse (Induktiv)"),
+                fg_color="#F3E8FF",
+                text_color="#6B21A8",
+            )
+            self.btn_aqda_summary.configure(
+                text=self.L("📋 İçeriksel Matrisi Göster", "📋 Show Content Matrix", "📋 Inhaltsmatrix zeigen"),
+            )
+        else:
+            self.aqda_mode_badge.configure(
+                text=self.L("📊 Mod: Betimsel Analiz (Tümdengelim)", "📊 Mode: Descriptive Analysis (Deductive)", "📊 Modus: Deskriptive Analyse (Deduktiv)"),
+                fg_color="#EEF2FF",
+                text_color="#3730A3",
+            )
+            self.btn_aqda_summary.configure(
+                text=self.L("📋 Betimsel Özeti Göster", "📋 Show Descriptive Summary", "📋 Deskriptive Übersicht"),
+            )
+        self._render_aqda_structured_summary()
+
+    def _render_aqda_structured_summary(self):
+        mode = self.get_analysis_mode()
+        interviews = self.mgr.data.get("interviews", [])
+        lines_out = []
+
+        if mode == "descriptive":
+            by_theme = {}
+            total_quotes = 0
+            for iv in interviews:
+                iv_id = iv.get("id", "")
+                for s in self.mgr.load_interview_transcript(iv):
+                    th = str(s.get("quote_theme", "") or "").strip()
+                    is_q = bool(s.get("is_quote", False))
+                    if not is_q and not th:
+                        continue
+                    th_key = th or self.L("Genel / Temasız", "General / Unthemed", "Allgemein / Ohne Thema")
+                    ts = format_ts_hms(float(s.get("start", 0.0)))
+                    spk = str(s.get("speaker", "")).strip()
+                    txt = str(s.get("text", "")).strip()
+                    note = str(s.get("note", "")).strip()
+                    by_theme.setdefault(th_key, []).append((iv_id, ts, spk, txt, note))
+                    total_quotes += 1
+
+            lines_out.append(self.L(
+                "=== BETİMSEL ANALİZ (TÜMDENGELİM) — TEMA VE ALINTI DAĞILIMI ===",
+                "=== DESCRIPTIVE ANALYSIS (DEDUCTIVE) — THEME & QUOTE DISTRIBUTION ===",
+                "=== DESKRIPTIVE ANALYSE (DEDUKTIV) — THEMEN- & ZITATVERTEILUNG ===",
+            ))
+            lines_out.append(self.L(
+                f"Toplam Tema: {len(by_theme)}   |   Toplam Seçili Alıntı: {total_quotes}\n",
+                f"Total Themes: {len(by_theme)}   |   Total Selected Quotes: {total_quotes}\n",
+                f"Gesamt Themen: {len(by_theme)}   |   Ausgewählte Zitate: {total_quotes}\n",
+            ))
+            if not by_theme:
+                lines_out.append(self.L(
+                    "Henüz 2. Sekmede (Deşifre Stüdyosu) Tema ve Alıntı işaretlenmedi.\n"
+                    "2. Sekmeden satırları '⭐ Alıntı' olarak işaretleyip Tema girin, ardından buraya dönün veya 'Kaydet'e basın.",
+                    "No quotes or themes have been tagged in Tab 2 (Transcript Studio) yet.\n"
+                    "Tag quotes with Themes in Tab 2 and save to view them here.",
+                    "In Tab 2 (Transkript-Studio) wurden noch keine Zitate/Themen markiert.",
+                ))
+            else:
+                for th_k, items in by_theme.items():
+                    lines_out.append(f"▸ TEMA: {th_k} ({len(items)})")
+                    for iv_id, ts, spk, txt, note in items:
+                        lines_out.append(f"   • [{iv_id} · {ts} | {spk}]: \"{txt}\"")
+                        if note:
+                            lines_out.append(f"     └─ {self.L('Saha Notu', 'Field Note', 'Feldnotiz')}: {note}")
+                    lines_out.append("")
+        else:
+            # Content Analysis (Inductive): Theme -> Category -> Code -> Segments
+            tree = {}
+            themes_set, cats_set, codes_set = set(), set(), set()
+            total_coded = 0
+            for iv in interviews:
+                iv_id = iv.get("id", "")
+                for s in self.mgr.load_interview_transcript(iv):
+                    cd = str(s.get("code_label", "") or "").strip()
+                    ct = str(s.get("category_label", "") or "").strip()
+                    th = str(s.get("quote_theme", "") or "").strip()
+                    is_q = bool(s.get("is_quote", False))
+                    if not (cd or ct or th or is_q):
+                        continue
+                    th_k = th or self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")
+                    ct_k = ct or self.L("(Kategorisiz)", "(No Category)", "(Ohne Kategorie)")
+                    cd_k = cd or self.L("(Kodsuz Alıntı)", "(Uncoded Quote)", "(Ohne Code)")
+                    if th:
+                        themes_set.add(th)
+                    if ct:
+                        cats_set.add(ct)
+                    if cd:
+                        codes_set.add(cd)
+                    ts = format_ts_hms(float(s.get("start", 0.0)))
+                    spk = str(s.get("speaker", "")).strip()
+                    txt = str(s.get("text", "")).strip()
+                    note = str(s.get("note", "")).strip()
+                    tree.setdefault(th_k, {}).setdefault(ct_k, {}).setdefault(cd_k, []).append((iv_id, ts, spk, txt, note))
+                    total_coded += 1
+
+            lines_out.append(self.L(
+                "=== İÇERİKSAL ANALİZ (TÜMEVARIM) — KOD / KATEGORİ / TEMA MATRİSİ ===",
+                "=== CONTENT ANALYSIS (INDUCTIVE) — CODE / CATEGORY / THEME MATRIX ===",
+                "=== INHALTSANALYSE (INDUKTIV) — CODE / KATEGORIE / THEMA-MATRIX ===",
+            ))
+            lines_out.append(self.L(
+                f"Tema: {len(themes_set)}  |  Kategori: {len(cats_set)}  |  Kod: {len(codes_set)}  |  Kodlanan Birim: {total_coded}\n",
+                f"Themes: {len(themes_set)}  |  Categories: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Coded Units: {total_coded}\n",
+                f"Themen: {len(themes_set)}  |  Kategorien: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Kodierte Einheiten: {total_coded}\n",
+            ))
+            if not tree:
+                lines_out.append(self.L(
+                    "Henüz 2. Sekmede (Deşifre Stüdyosu) Kod / Kategori / Tema girilmedi.\n"
+                    "2. Sekmeden satırlara Kod, Kategori ve Tema ekleyip kaydedin veya yukarıdan 'Otomatik Kod Önerisi' çalıştırın.",
+                    "No Codes / Categories / Themes have been entered in Tab 2 (Transcript Studio) yet.\n"
+                    "Add Code, Category, and Theme in Tab 2 and save, or run 'Auto Code Suggestions' above.",
+                    "In Tab 2 (Transkript-Studio) wurden noch keine Codes/Kategorien/Themen eingegeben.",
+                ))
+            else:
+                for th_k, cat_map in tree.items():
+                    lines_out.append(f"▸ {self.L('TEMA', 'THEME', 'THEMA')}: {th_k}")
+                    for ct_k, code_map in cat_map.items():
+                        lines_out.append(f"   ↳ {self.L('KATEGORİ', 'CATEGORY', 'KATEGORIE')}: {ct_k}")
+                        for cd_k, items in code_map.items():
+                            lines_out.append(f"      • {self.L('KOD', 'CODE', 'CODE')}: {cd_k} ({len(items)})")
+                            for iv_id, ts, spk, txt, note in items:
+                                lines_out.append(f"         - [{iv_id} · {ts} | {spk}]: \"{txt}\"")
+                                if note:
+                                    lines_out.append(f"           └─ {self.L('Saha Notu', 'Field Note', 'Feldnotiz')}: {note}")
+                    lines_out.append("")
+
+        self.aqda_output.delete("1.0", "end")
+        self.aqda_output.insert("1.0", "\n".join(lines_out))
+        self.aqda_status.configure(
+            text=self.L(
+                "2. Sekmedeki güncel kodlama sonuçları gösteriliyor. AI analizi için yukarıdaki butonları kullanabilirsiniz.",
+                "Showing current coding results from Tab 2. Use the AI buttons above for deeper analysis.",
+                "Aktuelle Kodierungsergebnisse aus Tab 2 werden angezeigt.",
+            )
+        )
 
     def _run_aqda_task(self, task_kind: str):
         llm_fn = getattr(self.app, "_run_llm", None)
@@ -2175,8 +2602,10 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         for b in self._aqda_btns:
             b.configure(state="disabled")
-        self.aqda_status.configure(text="⏳ Yerel AI nitel analiz yapıyor, lütfen bekleyin...")
+        self.aqda_status.configure(text=self.L("⏳ Yerel AI nitel analiz yapıyor, lütfen bekleyin...", "⏳ Local AI is analyzing, please wait...", "⏳ Lokale KI analysiert, bitte warten..."))
         self.aqda_output.delete("1.0", "end")
+
+        mode = self.get_analysis_mode()
 
         def _worker():
             try:
@@ -2190,17 +2619,34 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                         if not txt:
                             continue
                         all_lines.append(f"[{iv['id']} | {p_str} | {ts}] {s.get('speaker', '')}: {txt}")
-                        if s.get("is_quote"):
-                            th = str(s.get("quote_theme") or "Genel").strip()
-                            coded_by_theme.setdefault(th, []).append(f"[{iv['id']} | {ts}] {txt}")
+                        cd = str(s.get("code_label", "") or "").strip()
+                        ct = str(s.get("category_label", "") or "").strip()
+                        th = str(s.get("quote_theme", "") or "").strip()
+                        if mode == "content":
+                            if cd or ct or th or s.get("is_quote"):
+                                parts = [p for p in (th, ct, cd) if p]
+                                key_lbl = " > ".join(parts) if parts else "Genel"
+                                coded_by_theme.setdefault(key_lbl, []).append(f"[{iv['id']} | {ts}] {txt}")
+                        else:
+                            if s.get("is_quote") or th:
+                                th_lbl = th or "Genel"
+                                coded_by_theme.setdefault(th_lbl, []).append(f"[{iv['id']} | {ts}] {txt}")
 
                 if task_kind == "suggest":
-                    sys_p = (
-                        "Sen nitel araştırma (QDA) uzmanısın. Verilen görüşme metinlerini analiz et ve "
-                        "en önemli 8-15 kod/tema önerisi çıkar. Her öneri için format:\n"
-                        "- **KOD ADI**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
-                        "Sadece metne dayalı, akademik ve net Türkçe yanıt ver."
-                    )
+                    if mode == "content":
+                        sys_p = (
+                            "Sen nitel araştırma (İçeriksel / Tümevarım Analiz) uzmanısın. Verilen görüşme metinlerini analiz et ve "
+                            "tümevarımsal olarak Kod -> Kategori -> Tema yapısında 8-15 öneri çıkar. Her öneri için format:\n"
+                            "- **TEMA > KATEGORİ > KOD**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
+                            "Sadece metne dayalı, akademik ve net yanıt ver."
+                        )
+                    else:
+                        sys_p = (
+                            "Sen nitel araştırma (Betimsel / Tümdengelim Analiz) uzmanısın. Verilen görüşme metinlerini analiz et ve "
+                            "en önemli 8-15 Tema & Alıntı önerisi çıkar. Her öneri için format:\n"
+                            "- **TEMA ADI**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
+                            "Sadece metne dayalı, akademik ve net yanıt ver."
+                        )
                     user_p = "\n".join(all_lines[:140])
                 elif task_kind == "hierarchy":
                     themes = list(coded_by_theme.keys())

@@ -2692,6 +2692,37 @@ class ILBERTechV2(ctk.CTk):
                 ctrls["_field_studio_panel"] = _field_panel
                 field_trans_view = _field_panel.t_queue_top
 
+                _lbl_desc = self.L("Betimsel (Tümdengelim)", "Descriptive (Deductive)", "Deskriptiv (Deduktiv)")
+                _lbl_cont = self.L("İçeriksel (Tümevarım)", "Content (Inductive)", "Inhaltsanalyse (Induktiv)")
+                _mode_to_lbl = {"descriptive": _lbl_desc, "content": _lbl_cont}
+                _lbl_to_mode = {_lbl_desc: "descriptive", _lbl_cont: "content"}
+
+                ctk.CTkLabel(
+                    proj_row,
+                    text=self.L("Analiz Türü:", "Analysis Mode:", "Analysemodus:"),
+                    font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                    text_color="#1E3A8A",
+                ).pack(side="left", padx=(6, 4), pady=8)
+
+                _amode_var = ctk.StringVar(value=_mode_to_lbl.get(_field_panel.get_analysis_mode(), _lbl_desc))
+                _amode_menu = ctk.CTkOptionMenu(
+                    proj_row,
+                    variable=_amode_var,
+                    values=[_lbl_desc, _lbl_cont],
+                    width=195,
+                    height=32,
+                    fg_color="#EEF2FF",
+                    button_color="#4F46E5",
+                    button_hover_color="#4338CA",
+                    text_color="#1E1B4B",
+                    font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+                    command=lambda choice: _field_panel.set_analysis_mode(_lbl_to_mode.get(choice, "descriptive")),
+                )
+                _amode_menu.pack(side="left", padx=(0, 8), pady=8)
+                ctrls["f_analysis_mode_var"] = _amode_var
+
+                _field_panel._on_mode_loaded_cb = lambda m_code: _amode_var.set(_mode_to_lbl.get(m_code, _lbl_desc))
+
                 def _on_field_proj_change(*_):
                     sel_p = (project_var.get() or "").strip()
                     if sel_p and not sel_p.startswith(("Otomatik", "Auto", "Automatisch")):
@@ -3137,7 +3168,7 @@ class ILBERTechV2(ctk.CTk):
 
             # Row 2: Context, Model, Pauses, Translation (Participant Profiles are managed in Studio Tab 4)
             r2 = ctk.CTkFrame(field_box, fg_color="transparent")
-            r2.pack(fill="x", padx=12, pady=(2, 8))
+            r2.pack(fill="x", padx=12, pady=(2, 4))
             ctk.CTkLabel(r2, text=self.t("field_ctx"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 6))
             f_ctx = ctk.CTkEntry(r2, width=240, height=28, placeholder_text=self.L("Görüşme ortamı, gözlemler...", "Interview setting, observations...", "Interview-Umgebung, Notizen..."), fg_color="#F8FAFC")
             f_ctx.pack(side="left", padx=(0, 10))
@@ -3164,6 +3195,21 @@ class ILBERTechV2(ctk.CTk):
             ctk.CTkCheckBox(r2, text=self.t("field_trans_chk"), variable=f_tr_chk, font=ctk.CTkFont(size=12, weight="bold"), text_color="#991B1B").pack(side="left", padx=(4, 6))
             ctk.CTkOptionMenu(r2, variable=f_tr_tgt, values=TARGET_LANGS, width=115, height=28, fg_color="#F1F5F9", text_color="#0F172A").pack(side="left")
 
+            r3 = ctk.CTkFrame(field_box, fg_color="transparent")
+            r3.pack(fill="x", padx=12, pady=(0, 8))
+            f_auto_next_chk = ctk.BooleanVar(value=True)
+            ctk.CTkCheckBox(
+                r3,
+                text=self.L(
+                    "Kuyrukta Sıradaki Dosyaya Otomatik Geç (Kapalıysa her dosya sonunda onay ister)",
+                    "Auto-Advance to Next Queued File (Uncheck to confirm manually after each file)",
+                    "Automatisch zur nächsten Datei (Deaktivieren für manuelle Bestätigung)",
+                ),
+                variable=f_auto_next_chk,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color="#1E3A8A",
+            ).pack(side="left", padx=(0, 6))
+
             ctrls.update({
                 "f_date": f_date,
                 "f_loc": f_loc,
@@ -3176,6 +3222,7 @@ class ILBERTechV2(ctk.CTk):
                 "f_pause_chk": f_pause_chk,
                 "f_tr_chk": f_tr_chk,
                 "f_tr_tgt": f_tr_tgt,
+                "f_auto_next_chk": f_auto_next_chk,
             })
 
         # Bottom Controls Container (packed at bottom FIRST so it is always visible on any screen size)
@@ -4350,7 +4397,7 @@ class ILBERTechV2(ctk.CTk):
                 )))
                 device = "cuda" if use_cuda else "cpu"
                 compute_type = "float16" if use_cuda else "int8"
-                cpu_threads = max(2, min(6, os.cpu_count() or 4))
+                cpu_threads = max(1, min(4, (os.cpu_count() or 4) - 2))
                 try:
                     self.fw_model = WhisperModel(
                         target_model,
@@ -4540,6 +4587,37 @@ class ILBERTechV2(ctk.CTk):
             else:
                 file_queue = [filepath]
 
+            if mode == "tool_ai_rapor" and file_queue:
+                _fp_panel_q = ctrls.get("_field_studio_panel")
+                if _fp_panel_q is not None:
+                    _ivs_q = _fp_panel_q.mgr.data.get("interviews", [])
+                    _all_names = {os.path.basename(iv.get("audio_rel", "")) for iv in _ivs_q}
+                    _done_names = {os.path.basename(iv.get("audio_rel", "")) for iv in _ivs_q if iv.get("status") in ("ready", "reviewed")}
+                    # Ensure any file in file_queue is visible as Queued in Project Interviews
+                    _added_any = False
+                    try:
+                        _spk_q = int(ctrls["f_spks"].get()) if "f_spks" in ctrls else 2
+                    except Exception:
+                        _spk_q = 2
+                    for _fq_item in file_queue:
+                        if os.path.basename(_fq_item) not in _all_names and os.path.isfile(_fq_item):
+                            _nc_q = _fp_panel_q.mgr.next_participant_code()
+                            _fp_panel_q.mgr.add_interview_record(_fq_item, [_nc_q], _spk_q)
+                            _all_names.add(os.path.basename(_fq_item))
+                            _added_any = True
+                    if _added_any:
+                        self.after(0, lambda p=_fp_panel_q: p.refresh_all(skip_studio_reload=True))
+
+                    _pending_q = [f for f in file_queue if os.path.basename(f) not in _done_names]
+                    if _pending_q and len(_pending_q) < len(file_queue):
+                        _sk = len(file_queue) - len(_pending_q)
+                        self.after(0, lambda sk=_sk, rem=len(_pending_q): self._log(logbox, self.L(
+                            f"⏭️ [Kuyruk] Zaten tamamlanmış {sk} dosya atlandı; kaldığı yerden devam ediliyor ({rem} dosya kaldı)...",
+                            f"⏭️ [Queue] Skipped {sk} already completed file(s); resuming remaining {rem} file(s)...",
+                            f"⏭️ [Warteschlange] {sk} bereits abgeschlossene Datei(en) übersprungen; fahre mit {rem} fort..."
+                        )))
+                        file_queue = _pending_q
+
             for q_idx, cur_fp in enumerate(file_queue, 1):
                 if getattr(self, "cancel_requested", False):
                     raise RuntimeError("__USER_CANCELLED__")
@@ -4550,6 +4628,38 @@ class ILBERTechV2(ctk.CTk):
                         f"\n📦 [Projektdatei {i}/{n}] Verarbeitung: {fn}",
                     )))
                 self._run_engine_single(mode, cur_fp, src, tgt, logbox, workspace_dir, ctrls, custom_proj)
+                if (
+                    mode == "tool_ai_rapor"
+                    and q_idx < len(file_queue)
+                    and not getattr(self, "cancel_requested", False)
+                    and ctrls.get("f_auto_next_chk") is not None
+                    and not bool(ctrls["f_auto_next_chk"].get())
+                ):
+                    next_fn = os.path.basename(file_queue[q_idx])
+                    cur_fn = os.path.basename(cur_fp)
+                    ev = threading.Event()
+                    proceed = {"ok": False}
+
+                    def _ask_next(cf=cur_fn, nf=next_fn, qi=q_idx, qn=len(file_queue)):
+                        proceed["ok"] = messagebox.askyesno(
+                            self.L("Sonraki Dosyaya Geç", "Proceed to Next File", "Zur nächsten Datei"),
+                            self.L(
+                                f"[{qi}/{qn}] '{cf}' tamamlandı.\n\nSıradaki dosyaya ({nf}) geçilsin mi?\n('Hayır' derseniz kuyruk burada durur.)",
+                                f"[{qi}/{qn}] '{cf}' completed.\n\nProceed to next file ({nf})?\n(Click 'No' to stop the queue here.)",
+                                f"[{qi}/{qn}] '{cf}' abgeschlossen.\n\nMit der nächsten Datei ({nf}) fortfahren?\n('Nein' stoppt die Warteschlange hier.)",
+                            ),
+                        )
+                        ev.set()
+
+                    self.after(0, _ask_next)
+                    ev.wait()
+                    if not proceed["ok"] or getattr(self, "cancel_requested", False):
+                        self.after(0, lambda: self._log(logbox, self.L(
+                            "⏸ Kuyruk kullanıcı isteğiyle durduruldu.",
+                            "⏸ Queue stopped by user choice.",
+                            "⏸ Warteschlange vom Benutzer gestoppt.",
+                        )))
+                        break
             self._refresh_project_dropdown(mode)
 
         except Exception as e:
@@ -4906,19 +5016,9 @@ class ILBERTechV2(ctk.CTk):
                 if getattr(self, "cancel_requested", False):
                     raise RuntimeError("__USER_CANCELLED__")
 
-                self.after(0, lambda: self._log(logbox, self.L(
-                    "[5] FIELD Araştırmacı Stüdyosu açılıyor (Konuşmacı adlandırma, saha notları ve kelime önerileri)...",
-                    "[5] Opening FIELD Research Studio (Speaker naming, field notes, and word suggestions)...",
-                    "[5] FIELD Forschungsstudio wird geöffnet (Sprecherbenennung, Feldnotizen und Wortvorschläge)..."
-                )))
-                ed_segments, ed_suggestions, ed_anons = self.open_field_studio_sync(
-                    diarized_segments,
-                    ai_suggestions,
-                    anon_candidates,
-                    media_path=filepath,
-                    default_p_code=p_code,
-                    default_interviewer=interviewer_lbl,
-                )
+                ed_segments = diarized_segments
+                ed_suggestions = ai_suggestions
+                ed_anons = anon_candidates
 
                 total_dur_sec = ed_segments[-1]["end"] if ed_segments else 0.0
                 metadata = {
@@ -5006,10 +5106,12 @@ class ILBERTechV2(ctk.CTk):
                         }
                         for s in ed_segments
                     ]
-                    iv_rec["status"] = "reviewed"
+                    iv_rec["status"] = "ready"
+                    iv_rec["field_export_base"] = base_name
+                    iv_rec["field_metadata"] = dict(metadata)
                     fmgr.save_interview_transcript(iv_rec, iv_blocks, general_note=metadata.get("context", ""))
                     if _fp_panel is not None:
-                        self.after(0, _fp_panel.refresh_all)
+                        self.after(0, lambda p=_fp_panel: p.refresh_all(skip_studio_reload=True))
                     quote_docx_p = fmgr.export_interview_quotes_docx(iv_rec, iv_blocks)
                     prof_docx_p, prof_xlsx_p = fmgr.export_participant_profiles()
                     # Advance participant code box for the next recording
@@ -5042,7 +5144,6 @@ class ILBERTechV2(ctk.CTk):
                     self.after(0, lambda p=quote_docx_p: self._log(logbox, f"   ⭐ 4. Alıntılar (.docx): {p}"))
                 if prof_docx_p:
                     self.after(0, lambda p=prof_docx_p, x=prof_xlsx_p: self._log(logbox, f"   👥 5. Katılımcı Profilleri: {p} | {x}"))
-                open_path_crossplatform(paths["verbatim_docx"])
 
             # =========================================================================
             # 2. SEGMENT: EDU — FORMAT KORUMALI & TERİM SÖZLÜĞÜ DESTEKLİ BELGE ÇEVİRİCİ
