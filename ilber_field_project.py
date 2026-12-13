@@ -179,6 +179,7 @@ class FieldProjectManager:
                 d.setdefault("language", "Auto")
                 d.setdefault("speaker_count", 2)
                 d.setdefault("analysis_mode", "descriptive")
+                d.setdefault("defined_main_themes", [])
                 d.setdefault("profile_fields", list(self.DEFAULT_PROFILE_FIELDS))
                 d.setdefault("participants", {})
                 d.setdefault("interviews", [])
@@ -191,6 +192,7 @@ class FieldProjectManager:
             "language": "Auto",
             "speaker_count": 2,
             "analysis_mode": "descriptive",
+            "defined_main_themes": [],
             "profile_fields": list(self.DEFAULT_PROFILE_FIELDS),
             "participants": {},
             "interviews": [],
@@ -495,6 +497,35 @@ class FieldProjectManager:
     def save_interview_transcript(self, iv_rec: dict, segments: list, general_note: str = None):
         self.save_interview_json_only(iv_rec, segments, general_note=general_note)
         self.export_interview_artifacts(iv_rec, segments)
+
+    def rename_descriptive_theme(self, old_main: str, old_sub: str, new_main: str, new_sub: str) -> int:
+        """Update 'Ana tema - Alt tema' labels across all interviews in the project."""
+        target_label = f"{new_main.strip()} - {new_sub.strip()}" if new_sub.strip() else new_main.strip()
+        updated_blocks = 0
+        with self._lock:
+            for iv in self.data.get("interviews", []):
+                segs = self.load_interview_transcript(iv)
+                changed = False
+                for s in segs:
+                    raw_th = str(s.get("quote_theme", "") or "").strip()
+                    if not raw_th:
+                        continue
+                    cur_m, cur_s = ("", "")
+                    for sep in (" - ", " – ", " — ", "-"):
+                        if sep in raw_th:
+                            l_p, r_p = raw_th.split(sep, 1)
+                            cur_m, cur_s = l_p.strip(), r_p.strip()
+                            break
+                    else:
+                        cur_m, cur_s = raw_th, ""
+                    if cur_m == old_main.strip() and cur_s == old_sub.strip():
+                        s["quote_theme"] = target_label
+                        changed = True
+                        updated_blocks += 1
+                if changed:
+                    self.save_interview_json_only(iv, segs)
+            self.save()
+        return updated_blocks
 
     def export_interview_quotes_docx(self, iv_rec: dict, segments: list) -> str:
         """Export marked quotes for a single interview directly inside its own participant subfolder."""
@@ -948,7 +979,7 @@ class FieldProjectManager:
             selections = []
 
             for s in segs:
-                ts = format_ts_hms(float(s.get("start", 0.0)))
+                ts = format_ts_hms(float(s.get("start") or 0.0))
                 spk = str(s.get("speaker", "")).strip()
                 txt = str(s.get("text", "")).strip()
                 line = f"[{ts}] {spk}: {txt}\n"
@@ -1033,6 +1064,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self._unlocked_ethics = None
         self._ethics_pw = None
         self._is_queue_running = False
+        self._aqda_running = False
+        self._aqda_run_token = 0
         self._built_tabs = set()
         self._active_tab_key = "queue"
         self._studio_all_segments = []
@@ -1059,14 +1092,42 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         m = str(self.mgr.data.get("analysis_mode") or "descriptive").strip().lower()
         return "content" if m == "content" else "descriptive"
 
+    def _confirm_interrupt_aqda(self) -> bool:
+        """If an AQDA AI analysis is currently running, ask user before interrupting it."""
+        if not getattr(self, "_aqda_running", False):
+            return True
+        ok = messagebox.askyesno(
+            self.L("Analiz Devam Ediyor", "Analysis in Progress", "Analyse läuft"),
+            self.L(
+                "Şu anda devam eden bir AI analizi var.\nÇalışan analizi durdurup seçtiğiniz işleme geçmek istiyor musunuz?",
+                "An AI analysis is currently running.\nDo you want to stop it and switch to the selected analysis?",
+                "Eine KI-Analyse läuft derzeit.\nMöchten Sie sie abbrechen und wechseln?",
+            ),
+        )
+        if ok:
+            self._aqda_run_token += 1
+            self._aqda_running = False
+            if hasattr(self.app, "cancel_requested"):
+                self.app.cancel_requested = True
+            return True
+        return False
+
     def set_analysis_mode(self, mode: str):
         norm = "content" if str(mode or "").strip().lower() == "content" else "descriptive"
+        prev = self.get_analysis_mode()
+        if norm != prev and not self._confirm_interrupt_aqda():
+            if callable(self._on_mode_loaded_cb):
+                try:
+                    self._on_mode_loaded_cb(prev)
+                except Exception:
+                    pass
+            return
         if self.mgr.data.get("analysis_mode") != norm:
             self.mgr.data["analysis_mode"] = norm
             self.mgr.save()
         if "studio" in self._built_tabs:
             self._load_studio_blocks()
-        if "aqda" in self._built_tabs:
+        if "aqda" in self._built_tabs or hasattr(self, "aqda_mode_badge"):
             self._refresh_aqda_view()
 
     def load_project(self, project_dir: str):
@@ -1268,14 +1329,11 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         elif key == "search":
             self._refresh_method_summary()
         elif key == "aqda":
-            self._refresh_aqda_view()
+            if not getattr(self, "_aqda_running", False):
+                self._refresh_aqda_view()
 
     def _switch_tab(self, key: str):
         self._active_tab_key = key
-        already_built = key in self._built_tabs
-        self._ensure_tab_built(key)
-        if already_built and key in ("quotes", "profiles", "search", "aqda"):
-            self._refresh_tab_data(key)
         for k, fr in self._tab_frames.items():
             fr.pack_forget()
             b = self._tab_btns[k]
@@ -1284,6 +1342,14 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             else:
                 b.configure(fg_color="#F1F5F9", text_color="#334155", border_color="#CBD5E1", hover_color="#E2E8F0")
         self._tab_frames[key].pack(fill="both", expand=True)
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        already_built = key in self._built_tabs
+        self._ensure_tab_built(key)
+        if already_built and key in ("quotes", "profiles", "search", "aqda"):
+            self._refresh_tab_data(key)
 
     def refresh_all(self, skip_studio_reload: bool = False):
         for k in list(self._built_tabs):
@@ -1804,7 +1870,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
             # Right column: Coding controls based on active analysis_mode
             analysis_mode = self.get_analysis_mode()
-            right = ctk.CTkFrame(blk, fg_color="transparent", width=360 if analysis_mode == "content" else 285)
+            right = ctk.CTkFrame(blk, fg_color="transparent", width=360 if analysis_mode == "content" else 335)
             right.pack(side="right", fill="y", padx=8, pady=6)
             right.pack_propagate(False)
 
@@ -1859,8 +1925,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     variable=q_var, width=80, font=ctk.CTkFont(size=11, weight="bold"), text_color="#B45309",
                 ).pack(side="left")
                 theme_e = ctk.CTkEntry(
-                    top_r, height=24, width=140,
-                    placeholder_text=self.L("Tema (örn: Göç)", "Theme (e.g. Migration)", "Thema (z.B. Migration)"),
+                    top_r, height=24, width=190,
+                    placeholder_text=self.L("Ana tema - Alt tema", "Main theme - Subtheme", "Hauptthema - Unterthema"),
                     fg_color="#FFFFFF", font=ctk.CTkFont(size=11),
                 )
                 if str(s.get("quote_theme", "")).strip():
@@ -2350,6 +2416,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
     # TAB 7: AI NİTEL ANALİZ (AQDA MOTORU — %100 OFFLINE)
     # =========================================================================
     def _build_tab_aqda(self):
+        for w in self.t_aqda.winfo_children():
+            w.destroy()
         top_bar = ctk.CTkFrame(self.t_aqda, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
         top_bar.pack(fill="x", padx=8, pady=6)
 
@@ -2359,9 +2427,9 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         ctk.CTkLabel(
             hdr_row,
             text=self.L(
-                "🧠 AQDA Nitel Analiz Motoru (%100 Offline — Yerel Yapay Zeka)",
-                "🧠 AQDA Qualitative Analysis Engine (100% Offline Local AI)",
-                "🧠 AQDA Qualitative Analyse-Engine (100% Offline Lokale KI)",
+                "🧠 AQDA Nitel Analiz Motoru (%100 Offline)",
+                "🧠 AQDA Qualitative Analysis Engine (100% Offline)",
+                "🧠 AQDA Qualitative Analyse-Engine (100% Offline)",
             ),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#1E3A8A",
@@ -2379,38 +2447,129 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         )
         self.aqda_mode_badge.pack(side="right")
 
-        btn_row = ctk.CTkFrame(top_bar, fg_color="transparent")
-        btn_row.pack(fill="x", padx=12, pady=(2, 10))
-
-        self.btn_aqda_summary = ctk.CTkButton(
-            btn_row,
-            text="",
-            height=34,
-            fg_color="#0284C7",
-            hover_color="#0369A1",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._render_aqda_structured_summary,
+        # Defined Main Themes Framework row (used in Descriptive mode for out-of-framework & unused checks)
+        self.aqda_fw_row = ctk.CTkFrame(top_bar, fg_color="#F8FAFC", corner_radius=8)
+        ctk.CTkLabel(
+            self.aqda_fw_row,
+            text=self.L("Tanımlı Ana Temalar (virgülle):", "Defined Main Themes (comma-sep):", "Definierte Hauptthemen (Komma):"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="#334155",
+        ).pack(side="left", padx=(10, 6), pady=5)
+        self.aqda_fw_entry = ctk.CTkEntry(
+            self.aqda_fw_row,
+            height=26,
+            placeholder_text=self.L("ör: Ekonomik, Yapısal, Sosyal, Kültürel", "e.g. Economic, Structural, Social, Cultural", "z.B. Wirtschaft, Struktur, Sozial"),
+            fg_color="#FFFFFF",
+            font=ctk.CTkFont(size=11),
         )
-        self.btn_aqda_summary.pack(side="left", padx=4)
+        self.aqda_fw_entry.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=5)
+        ctk.CTkButton(
+            self.aqda_fw_row,
+            text=self.L("Çerçeveyi Kaydet", "Save Framework", "Rahmen speichern"),
+            width=120,
+            height=26,
+            fg_color="#475569",
+            hover_color="#334155",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._save_defined_main_themes,
+        ).pack(side="right", padx=(0, 10), pady=5)
 
-        self._aqda_btns = [self.btn_aqda_summary]
-        actions = [
-            (self.L("🏷️ Otomatik Kod Önerisi", "🏷️ Auto Code Suggestions", "🏷️ Code-Vorschläge"), "#2563EB", lambda: self._run_aqda_task("suggest")),
-            (self.L("🌳 Hiyerarşik Tema Ağacı", "🌳 Theme Hierarchy", "🌳 Themen-Hierarchie"), "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
-            (self.L("🔍 Tutarlılık Kontrolü", "🔍 Consistency Audit", "🔍 Konsistenzprüfung"), "#D97706", lambda: self._run_aqda_task("consistency")),
-            (self.L("📖 Codebook (Kod Kitabı)", "📖 Codebook", "📖 Codebuch"), "#059669", lambda: self._run_aqda_task("codebook")),
-        ]
-        for txt, col, cmd in actions:
-            b = ctk.CTkButton(btn_row, text=txt, height=34, fg_color=col, font=ctk.CTkFont(size=12, weight="bold"), command=cmd)
-            b.pack(side="left", padx=4)
-            self._aqda_btns.append(b)
+        self.aqda_btn_row = ctk.CTkFrame(top_bar, fg_color="transparent")
+        self.aqda_btn_row.pack(fill="x", padx=12, pady=(2, 10))
+
+        self._aqda_btns = []
+        self._aqda_active_view = "summary"
+
+        self.aqda_status = ctk.CTkLabel(
+            self.t_aqda,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color="#475569",
+        )
+        self.aqda_status.pack(anchor="w", padx=12, pady=(2, 4))
+
+        # Flexible stage: switches between rich interactive panels and text output
+        self.aqda_stage = ctk.CTkFrame(self.t_aqda, fg_color="transparent")
+        self.aqda_stage.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        self.aqda_output = ctk.CTkTextbox(self.aqda_stage, font=ctk.CTkFont(family="Segoe UI", size=12), fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1")
+        self.aqda_rich_frame = ctk.CTkFrame(self.aqda_stage, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#CBD5E1")
+
+    def _save_defined_main_themes(self):
+        raw = self.aqda_fw_entry.get().strip()
+        themes = [t.strip() for t in raw.split(",") if t.strip()]
+        self.mgr.data["defined_main_themes"] = themes
+        self.mgr.save()
+        self._refresh_aqda_view()
+
+    def _show_aqda_text_stage(self, text_val: str):
+        self.aqda_rich_frame.pack_forget()
+        self.aqda_output.pack(fill="both", expand=True)
+        self.aqda_output.delete("1.0", "end")
+        self.aqda_output.insert("1.0", text_val)
+
+    def _show_aqda_rich_stage(self):
+        self.aqda_output.pack_forget()
+        for w in self.aqda_rich_frame.winfo_children():
+            w.destroy()
+        self.aqda_rich_frame.pack(fill="both", expand=True)
+
+    def _refresh_aqda_view(self):
+        if "aqda" not in self._built_tabs and not hasattr(self, "aqda_mode_badge"):
+            return
+        mode = self.get_analysis_mode()
+        for w in self.aqda_btn_row.winfo_children():
+            w.destroy()
+        self._aqda_btns = []
+
+        if mode == "descriptive":
+            self.aqda_fw_row.pack(fill="x", padx=12, pady=(2, 4))
+            self.aqda_fw_entry.delete(0, "end")
+            cur_fw = ", ".join(self.mgr.data.get("defined_main_themes", []) or [])
+            if cur_fw:
+                self.aqda_fw_entry.insert(0, cur_fw)
+
+            self.aqda_mode_badge.configure(
+                text=self.L("📊 Mod: Betimsel Analiz (Tümdengelim)", "📊 Mode: Descriptive Analysis (Deductive)", "📊 Modus: Deskriptive Analyse (Deduktiv)"),
+                fg_color="#EEF2FF",
+                text_color="#3730A3",
+            )
+            desc_actions = [
+                (self.L("1- Descriptive Summary", "1- Descriptive Summary", "1- Deskriptive Übersicht"), "#0284C7", self._show_descriptive_summary),
+                (self.L("2- Consistency Audit", "2- Consistency Audit", "2- Konsistenzprüfung"), "#D97706", self._show_descriptive_consistency_audit),
+                (self.L("3- Theme Hierarchy", "3- Theme Hierarchy", "3- Themen-Hierarchie"), "#7C3AED", self._show_descriptive_hierarchy),
+                (self.L("4- Alt Tema Matrisi", "4- Subtheme Matrix", "4- Unterthemen-Matrix"), "#0F766E", self._show_descriptive_matrix),
+                (self.L("5- Bulgular İskeleti", "5- Findings Skeleton", "5- Ergebnisstruktur"), "#2563EB", self._show_descriptive_findings_skeleton),
+            ]
+            for txt, col, cmd in desc_actions:
+                b = ctk.CTkButton(self.aqda_btn_row, text=txt, height=34, fg_color=col, font=ctk.CTkFont(size=11, weight="bold"), command=cmd)
+                b.pack(side="left", padx=3)
+                self._aqda_btns.append(b)
+        else:
+            self.aqda_fw_row.pack_forget()
+            self.aqda_mode_badge.configure(
+                text=self.L("📊 Mod: İçeriksel Analiz (Tümevarım)", "📊 Mode: Content Analysis (Inductive)", "📊 Modus: Inhaltsanalyse (Induktiv)"),
+                fg_color="#F3E8FF",
+                text_color="#6B21A8",
+            )
+            cont_actions = [
+                (self.L("📋 İçeriksel Matrisi Göster", "📋 Show Content Matrix", "📋 Inhaltsmatrix zeigen"), "#0284C7", self._render_aqda_structured_summary),
+                (self.L("🏷️ Otomatik Kod Önerisi", "🏷️ Auto Code Suggestions", "🏷️ Code-Vorschläge"), "#2563EB", lambda: self._run_aqda_task("suggest")),
+                (self.L("🌳 Hiyerarşik Tema Ağacı", "🌳 Theme Hierarchy", "🌳 Themen-Hierarchie"), "#7C3AED", lambda: self._run_aqda_task("hierarchy")),
+                (self.L("🔍 Tutarlılık Kontrolü", "🔍 Consistency Audit", "🔍 Konsistenzprüfung"), "#D97706", lambda: self._run_aqda_task("consistency")),
+                (self.L("📖 Codebook (Kod Kitabı)", "📖 Codebook", "📖 Codebuch"), "#059669", lambda: self._run_aqda_task("codebook")),
+            ]
+            for txt, col, cmd in cont_actions:
+                b = ctk.CTkButton(self.aqda_btn_row, text=txt, height=34, fg_color=col, font=ctk.CTkFont(size=11, weight="bold"), command=cmd)
+                b.pack(side="left", padx=3)
+                self._aqda_btns.append(b)
 
         ctk.CTkButton(
-            btn_row,
+            self.aqda_btn_row,
             text="📦 REFI-QDA (.qdpx)",
             height=34,
             fg_color="#0F766E",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: messagebox.showinfo(
                 self.L("REFI-QDA Hazır", "REFI-QDA Ready", "REFI-QDA Bereit"),
                 self.L(
@@ -2419,169 +2578,636 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     f"REFI-QDA-Paket für NVivo / MAXQDA / ATLAS.ti / AQDA erstellt:\n{self.mgr.export_refi_qda_qdpx()}",
                 ),
             ),
-        ).pack(side="right", padx=4)
-
-        ctk.CTkButton(
-            btn_row,
-            text=self.L("📘 Word'e Aktar (.docx)", "📘 Export Word (.docx)", "📘 Word-Export (.docx)"),
-            height=34,
-            fg_color="#1D4ED8",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._export_aqda_docx,
-        ).pack(side="right", padx=4)
-
-        self.aqda_status = ctk.CTkLabel(
-            self.t_aqda,
-            text=self.L(
-                "Hazır. Proje görüşmeleri üzerinde analiz başlatmak için yukarıdan bir araç seçin.",
-                "Ready. Select an analysis tool above to analyze project interviews.",
-                "Bereit. Wählen Sie oben ein Analyse-Werkzeug für Ihre Projektinterviews.",
-            ),
-            font=ctk.CTkFont(size=12),
-            text_color="#475569",
-        )
-        self.aqda_status.pack(anchor="w", padx=12, pady=(2, 4))
-
-        self.aqda_output = ctk.CTkTextbox(self.t_aqda, font=ctk.CTkFont(family="Segoe UI", size=12), fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1")
-        self.aqda_output.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        self._refresh_aqda_view()
-
-    def _refresh_aqda_view(self):
-        if "aqda" not in self._built_tabs and not hasattr(self, "aqda_mode_badge"):
-            return
-        mode = self.get_analysis_mode()
-        if mode == "content":
-            self.aqda_mode_badge.configure(
-                text=self.L("📊 Mod: İçeriksel Analiz (Tümevarım)", "📊 Mode: Content Analysis (Inductive)", "📊 Modus: Inhaltsanalyse (Induktiv)"),
-                fg_color="#F3E8FF",
-                text_color="#6B21A8",
-            )
-            self.btn_aqda_summary.configure(
-                text=self.L("📋 İçeriksel Matrisi Göster", "📋 Show Content Matrix", "📋 Inhaltsmatrix zeigen"),
-            )
-        else:
-            self.aqda_mode_badge.configure(
-                text=self.L("📊 Mod: Betimsel Analiz (Tümdengelim)", "📊 Mode: Descriptive Analysis (Deductive)", "📊 Modus: Deskriptive Analyse (Deduktiv)"),
-                fg_color="#EEF2FF",
-                text_color="#3730A3",
-            )
-            self.btn_aqda_summary.configure(
-                text=self.L("📋 Betimsel Özeti Göster", "📋 Show Descriptive Summary", "📋 Deskriptive Übersicht"),
-            )
-        self._render_aqda_structured_summary()
-
-    def _render_aqda_structured_summary(self):
-        mode = self.get_analysis_mode()
-        interviews = self.mgr.data.get("interviews", [])
-        lines_out = []
+        ).pack(side="right", padx=3)
 
         if mode == "descriptive":
-            by_theme = {}
-            total_quotes = 0
-            for iv in interviews:
-                iv_id = iv.get("id", "")
-                for s in self.mgr.load_interview_transcript(iv):
-                    th = str(s.get("quote_theme", "") or "").strip()
-                    is_q = bool(s.get("is_quote", False))
-                    if not is_q and not th:
-                        continue
-                    th_key = th or self.L("Genel / Temasız", "General / Unthemed", "Allgemein / Ohne Thema")
-                    ts = format_ts_hms(float(s.get("start", 0.0)))
-                    spk = str(s.get("speaker", "")).strip()
-                    txt = str(s.get("text", "")).strip()
-                    note = str(s.get("note", "")).strip()
-                    by_theme.setdefault(th_key, []).append((iv_id, ts, spk, txt, note))
-                    total_quotes += 1
+            ctk.CTkButton(
+                self.aqda_btn_row,
+                text="📗 Excel (.xlsx)",
+                height=34,
+                fg_color="#059669",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._export_descriptive_excel,
+            ).pack(side="right", padx=3)
 
-            lines_out.append(self.L(
-                "=== BETİMSEL ANALİZ (TÜMDENGELİM) — TEMA VE ALINTI DAĞILIMI ===",
-                "=== DESCRIPTIVE ANALYSIS (DEDUCTIVE) — THEME & QUOTE DISTRIBUTION ===",
-                "=== DESKRIPTIVE ANALYSE (DEDUKTIV) — THEMEN- & ZITATVERTEILUNG ===",
-            ))
-            lines_out.append(self.L(
-                f"Toplam Tema: {len(by_theme)}   |   Toplam Seçili Alıntı: {total_quotes}\n",
-                f"Total Themes: {len(by_theme)}   |   Total Selected Quotes: {total_quotes}\n",
-                f"Gesamt Themen: {len(by_theme)}   |   Ausgewählte Zitate: {total_quotes}\n",
-            ))
-            if not by_theme:
-                lines_out.append(self.L(
-                    "Henüz 2. Sekmede (Deşifre Stüdyosu) Tema ve Alıntı işaretlenmedi.\n"
-                    "2. Sekmeden satırları '⭐ Alıntı' olarak işaretleyip Tema girin, ardından buraya dönün veya 'Kaydet'e basın.",
-                    "No quotes or themes have been tagged in Tab 2 (Transcript Studio) yet.\n"
-                    "Tag quotes with Themes in Tab 2 and save to view them here.",
-                    "In Tab 2 (Transkript-Studio) wurden noch keine Zitate/Themen markiert.",
-                ))
-            else:
-                for th_k, items in by_theme.items():
-                    lines_out.append(f"▸ TEMA: {th_k} ({len(items)})")
-                    for iv_id, ts, spk, txt, note in items:
-                        lines_out.append(f"   • [{iv_id} · {ts} | {spk}]: \"{txt}\"")
-                        if note:
-                            lines_out.append(f"     └─ {self.L('Saha Notu', 'Field Note', 'Feldnotiz')}: {note}")
-                    lines_out.append("")
+        ctk.CTkButton(
+            self.aqda_btn_row,
+            text=self.L("📘 Word (.docx)", "📘 Word (.docx)", "📘 Word (.docx)"),
+            height=34,
+            fg_color="#1D4ED8",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._export_aqda_docx,
+        ).pack(side="right", padx=3)
+
+        if mode == "descriptive":
+            self._show_descriptive_summary()
         else:
-            # Content Analysis (Inductive): Theme -> Category -> Code -> Segments
-            tree = {}
-            themes_set, cats_set, codes_set = set(), set(), set()
-            total_coded = 0
-            for iv in interviews:
-                iv_id = iv.get("id", "")
-                for s in self.mgr.load_interview_transcript(iv):
-                    cd = str(s.get("code_label", "") or "").strip()
-                    ct = str(s.get("category_label", "") or "").strip()
-                    th = str(s.get("quote_theme", "") or "").strip()
-                    is_q = bool(s.get("is_quote", False))
-                    if not (cd or ct or th or is_q):
-                        continue
-                    th_k = th or self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")
-                    ct_k = ct or self.L("(Kategorisiz)", "(No Category)", "(Ohne Kategorie)")
-                    cd_k = cd or self.L("(Kodsuz Alıntı)", "(Uncoded Quote)", "(Ohne Code)")
-                    if th:
-                        themes_set.add(th)
-                    if ct:
-                        cats_set.add(ct)
-                    if cd:
-                        codes_set.add(cd)
-                    ts = format_ts_hms(float(s.get("start", 0.0)))
-                    spk = str(s.get("speaker", "")).strip()
-                    txt = str(s.get("text", "")).strip()
-                    note = str(s.get("note", "")).strip()
-                    tree.setdefault(th_k, {}).setdefault(ct_k, {}).setdefault(cd_k, []).append((iv_id, ts, spk, txt, note))
-                    total_coded += 1
+            self._render_aqda_structured_summary()
 
-            lines_out.append(self.L(
-                "=== İÇERİKSAL ANALİZ (TÜMEVARIM) — KOD / KATEGORİ / TEMA MATRİSİ ===",
-                "=== CONTENT ANALYSIS (INDUCTIVE) — CODE / CATEGORY / THEME MATRIX ===",
-                "=== INHALTSANALYSE (INDUKTIV) — CODE / KATEGORIE / THEMA-MATRIX ===",
-            ))
-            lines_out.append(self.L(
-                f"Tema: {len(themes_set)}  |  Kategori: {len(cats_set)}  |  Kod: {len(codes_set)}  |  Kodlanan Birim: {total_coded}\n",
-                f"Themes: {len(themes_set)}  |  Categories: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Coded Units: {total_coded}\n",
-                f"Themen: {len(themes_set)}  |  Kategorien: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Kodierte Einheiten: {total_coded}\n",
-            ))
-            if not tree:
-                lines_out.append(self.L(
-                    "Henüz 2. Sekmede (Deşifre Stüdyosu) Kod / Kategori / Tema girilmedi.\n"
-                    "2. Sekmeden satırlara Kod, Kategori ve Tema ekleyip kaydedin veya yukarıdan 'Otomatik Kod Önerisi' çalıştırın.",
-                    "No Codes / Categories / Themes have been entered in Tab 2 (Transcript Studio) yet.\n"
-                    "Add Code, Category, and Theme in Tab 2 and save, or run 'Auto Code Suggestions' above.",
-                    "In Tab 2 (Transkript-Studio) wurden noch keine Codes/Kategorien/Themen eingegeben.",
-                ))
+    @staticmethod
+    def _parse_descriptive_theme(raw_theme: str):
+        """Split 'Ana tema - Alt tema' (left = main theme, right = subtheme)."""
+        txt = str(raw_theme or "").strip()
+        if not txt:
+            return "", ""
+        for sep in (" - ", " – ", " — ", "-"):
+            if sep in txt:
+                left, right = txt.split(sep, 1)
+                return left.strip(), right.strip()
+        return txt, ""
+
+    # ---- Descriptive Analysis Shared Data Collector ----
+    def _format_participant_profile_short(self, p_code: str) -> str:
+        p_info = self.mgr.data.get("participants", {}).get(p_code, {})
+        flds = p_info.get("fields", {})
+        parts = [p_code]
+        for k in ("Yaş", "Cinsiyet", "Eğitim", "Meslek / Rol", "Bölge / Mahalle"):
+            v = str(flds.get(k, "") or "").strip()
+            if v:
+                parts.append(f"{v} yaş" if k == "Yaş" and v.isdigit() else v)
+        return " · ".join(parts)
+
+    def _summarize_group_profiles(self, p_codes: set) -> str:
+        if not p_codes:
+            return "-"
+        participants = self.mgr.data.get("participants", {})
+        genders = {}
+        edus = {}
+        ages = []
+        jobs = {}
+        for pc in sorted(p_codes):
+            flds = participants.get(pc, {}).get("fields", {})
+            g = str(flds.get("Cinsiyet", "") or "").strip()
+            if g:
+                genders[g] = genders.get(g, 0) + 1
+            e = str(flds.get("Eğitim", "") or "").strip()
+            if e:
+                edus[e] = edus.get(e, 0) + 1
+            j = str(flds.get("Meslek / Rol", "") or "").strip()
+            if j:
+                jobs[j] = jobs.get(j, 0) + 1
+            a = str(flds.get("Yaş", "") or "").strip()
+            m_a = re.search(r"\d+", a)
+            if m_a:
+                ages.append(int(m_a.group(0)))
+        bits = []
+        if genders:
+            bits.append(", ".join(f"{cnt} {k}" for k, cnt in genders.items()))
+        if edus:
+            top_e = max(edus.items(), key=lambda kv: kv[1])[0]
+            bits.append(f"çoğunluk {top_e}")
+        if jobs:
+            top_j = ", ".join(k for k, _ in sorted(jobs.items(), key=lambda kv: -kv[1])[:2])
+            bits.append(top_j)
+        if ages:
+            bits.append(f"{min(ages)}-{max(ages)} yaş" if min(ages) != max(ages) else f"{ages[0]} yaş")
+        return " · ".join(bits) if bits else self.L("Profil bilgisi girilmedi", "No profile details", "Keine Profildaten")
+
+    def _collect_descriptive_dataset(self) -> dict:
+        import difflib
+        interviews = self.mgr.data.get("interviews", [])
+        all_p = set(self.mgr.data.get("participants", {}).keys())
+        for iv in interviews:
+            for pc in iv.get("participant_codes", []):
+                if pc:
+                    all_p.add(pc)
+        all_participants = sorted(all_p)
+        total_p = len(all_participants)
+
+        defined_fw = [t.strip() for t in (self.mgr.data.get("defined_main_themes") or []) if t.strip()]
+        main_tree = {}  # {main_t: {sub_t: [item_dict, ...]}}
+        untagged_quotes = []
+        unquoted_tagged = []
+
+        for iv in interviews:
+            iv_id = iv.get("id", "")
+            iv_codes = [c for c in iv.get("participant_codes", []) if c] or [iv_id]
+            primary_p = iv_codes[0]
+            for s_idx, s in enumerate(self.mgr.load_interview_transcript(iv)):
+                th = str(s.get("quote_theme", "") or "").strip()
+                is_q = bool(s.get("is_quote", False))
+                ts = format_ts_hms(float(s.get("start") or 0.0))
+                spk = str(s.get("speaker", "") or primary_p).strip()
+                txt = str(s.get("text", "")).strip()
+                note = str(s.get("note", "")).strip()
+
+                if is_q and not th:
+                    untagged_quotes.append((iv_id, primary_p, ts, txt))
+                if th and not is_q:
+                    unquoted_tagged.append((iv_id, primary_p, ts, th, txt))
+
+                if not is_q and not th:
+                    continue
+
+                main_t, sub_t = self._parse_descriptive_theme(th)
+                main_k = main_t or self.L("Genel / Temasız", "General / Unthemed", "Allgemein / Ohne Thema")
+                sub_k = sub_t or self.L("Genel / Alt Temasız", "General / No Subtheme", "Allgemein / Ohne Unterthema")
+                main_tree.setdefault(main_k, {}).setdefault(sub_k, []).append({
+                    "iv_id": iv_id,
+                    "seg_idx": s_idx,
+                    "p_codes": iv_codes,
+                    "primary_p": primary_p,
+                    "ts": ts,
+                    "speaker": spk,
+                    "text": txt,
+                    "note": note,
+                    "is_quote": is_q,
+                    "raw_theme": th,
+                    "profile_short": self._format_participant_profile_short(primary_p),
+                })
+
+        # Ensure defined main themes appear even if 0 blocks
+        for fw_m in defined_fw:
+            main_tree.setdefault(fw_m, {})
+
+        # Detect spelling variants among subthemes
+        def _norm_st(val: str) -> str:
+            t = val.lower().strip()
+            for a, b in (("ı", "i"), ("ğ", "g"), ("ü", "u"), ("ş", "s"), ("ö", "o"), ("ç", "c")):
+                t = t.replace(a, b)
+            return re.sub(r"[\s\-_]+", "", t)
+
+        all_sub_pairs = []
+        for mk, smap in main_tree.items():
+            for sk in smap.keys():
+                if not sk.startswith(("Genel /", "General /", "Allgemein /")):
+                    all_sub_pairs.append((mk, sk, len(smap[sk])))
+
+        variant_groups = []
+        used_idx = set()
+        for i in range(len(all_sub_pairs)):
+            if i in used_idx:
+                continue
+            m1, s1, c1 = all_sub_pairs[i]
+            n1 = _norm_st(s1)
+            grp = [(m1, s1, c1)]
+            for j in range(i + 1, len(all_sub_pairs)):
+                if j in used_idx:
+                    continue
+                m2, s2, c2 = all_sub_pairs[j]
+                n2 = _norm_st(s2)
+                if s1 != s2 and (n1 == n2 or difflib.SequenceMatcher(None, n1, n2).ratio() >= 0.84):
+                    grp.append((m2, s2, c2))
+                    used_idx.add(j)
+            if len(grp) > 1:
+                used_idx.add(i)
+                variant_groups.append(grp)
+
+        return {
+            "all_participants": all_participants,
+            "total_p": total_p,
+            "defined_fw": defined_fw,
+            "main_tree": main_tree,
+            "untagged_quotes": untagged_quotes,
+            "unquoted_tagged": unquoted_tagged,
+            "variant_groups": variant_groups,
+        }
+
+    # ---- 1. Descriptive Summary (Table + Trend/Opposing Overview) ----
+    def _show_descriptive_summary(self):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "summary"
+        ds = self._collect_descriptive_dataset()
+        self._show_aqda_rich_stage()
+
+        total_p = ds["total_p"]
+        rows = []
+        for main_k, sub_map in ds["main_tree"].items():
+            for sub_k, items in sub_map.items():
+                p_set = sorted({it["primary_p"] for it in items})
+                rows.append((main_k, sub_k, len(p_set), len(items), ", ".join(p_set)))
+
+        hdr_card = ctk.CTkFrame(self.aqda_rich_frame, fg_color="#EFF6FF", corner_radius=8)
+        hdr_card.pack(fill="x", padx=10, pady=(10, 6))
+        if rows:
+            top_row = max(rows, key=lambda r: (r[2], r[3]))
+            min_rows = [r for r in rows if r[2] == 1]
+            trend_msg = self.L(
+                f"Genel Eğilim: En güçlü alt tema '{top_row[0]} - {top_row[1]}' ({top_row[2]}/{total_p} katılımcı, {top_row[3]} alıntı)  |  "
+                f"Tek katılımcılı / azınlık-karşıt görüş alt tema sayısı: {len(min_rows)}",
+                f"General Trend: Top subtheme '{top_row[0]} - {top_row[1]}' ({top_row[2]}/{total_p} participants, {top_row[3]} quotes)  |  "
+                f"Single-participant / minority subthemes: {len(min_rows)}",
+                f"Gesamttrend: Stärkstes Unterthema '{top_row[0]} - {top_row[1]}' ({top_row[2]}/{total_p}, {top_row[3]} Zitate)  |  "
+                f"Einzel-Teilnehmer-Unterthemen: {len(min_rows)}",
+            )
+        else:
+            trend_msg = self.L(
+                "Henüz Betimsel Analiz etiketi yok. 2. Sekmede Tema kutusuna 'Ana tema - Alt tema' yazıp '⭐ Alıntı' işaretleyin.",
+                "No descriptive tags yet. In Tab 2, enter 'Main theme - Subtheme' and check '⭐ Quote'.",
+                "Noch keine deskriptiven Tags. In Tab 2 'Hauptthema - Unterthema' eingeben und '⭐ Zitat' markieren.",
+            )
+        ctk.CTkLabel(hdr_card, text=trend_msg, font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A", wraplength=1050, justify="left").pack(anchor="w", padx=12, pady=8)
+
+        scroll = ctk.CTkScrollableFrame(self.aqda_rich_frame, fg_color="#FFFFFF")
+        scroll.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        # Table header
+        th_row = ctk.CTkFrame(scroll, fg_color="#0F172A", corner_radius=6)
+        th_row.pack(fill="x", pady=(2, 4))
+        col_specs = [
+            (self.L("Ana tema", "Main theme", "Hauptthema"), 170),
+            (self.L("Alt tema", "Subtheme", "Unterthema"), 220),
+            (self.L(f"Katılımcı (n / {total_p})", f"Participants (n / {total_p})", f"Teilnehmer (n / {total_p})"), 140),
+            (self.L("Alıntı", "Quotes", "Zitate"), 75),
+            (self.L("Katılımcı kodları", "Participant codes", "Teilnehmercodes"), 340),
+        ]
+        for cname, cw in col_specs:
+            ctk.CTkLabel(th_row, text=cname, width=cw, anchor="w", font=ctk.CTkFont(size=12, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=8, pady=7)
+
+        last_main = None
+        for idx, (mk, sk, p_cnt, q_cnt, p_codes_s) in enumerate(rows):
+            bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
+            r_fr = ctk.CTkFrame(scroll, fg_color=bg, corner_radius=4, border_width=1, border_color="#E2E8F0")
+            r_fr.pack(fill="x", pady=1)
+            m_disp = mk if mk != last_main else ""
+            last_main = mk
+            ctk.CTkLabel(r_fr, text=m_disp, width=170, anchor="w", font=ctk.CTkFont(size=12, weight="bold"), text_color="#0F172A").pack(side="left", padx=8, pady=6)
+            ctk.CTkLabel(r_fr, text=sk, width=220, anchor="w", font=ctk.CTkFont(size=12), text_color="#1E293B").pack(side="left", padx=8, pady=6)
+            ctk.CTkLabel(r_fr, text=f"{p_cnt} / {total_p}", width=140, anchor="w", font=ctk.CTkFont(size=12, weight="bold"), text_color="#1D4ED8").pack(side="left", padx=8, pady=6)
+            ctk.CTkLabel(r_fr, text=str(q_cnt), width=75, anchor="w", font=ctk.CTkFont(size=12, weight="bold"), text_color="#0F766E").pack(side="left", padx=8, pady=6)
+            ctk.CTkLabel(r_fr, text=p_codes_s, width=340, anchor="w", font=ctk.CTkFont(size=11), text_color="#475569", wraplength=330, justify="left").pack(side="left", padx=8, pady=6)
+
+        self.aqda_status.configure(
+            text=self.L(
+                f"1- Descriptive Summary: {len(rows)} alt tema, {sum(r[3] for r in rows)} alıntı listeleniyor.",
+                f"1- Descriptive Summary: Showing {len(rows)} subthemes, {sum(r[3] for r in rows)} quotes.",
+                f"1- Deskriptive Übersicht: {len(rows)} Unterthemen, {sum(r[3] for r in rows)} Zitate.",
+            )
+        )
+
+    # ---- 2. Consistency Audit (Spelling, Out-of-Framework, Missing, Distribution) ----
+    def _show_descriptive_consistency_audit(self):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "consistency"
+        ds = self._collect_descriptive_dataset()
+        self._show_aqda_rich_stage()
+
+        scroll = ctk.CTkScrollableFrame(self.aqda_rich_frame, fg_color="#FFFFFF")
+        scroll.pack(fill="both", expand=True, padx=10, pady=10)
+
+        def _sec_card(title: str, bg_c: str, bd_c: str, fg_c: str):
+            fr = ctk.CTkFrame(scroll, fg_color=bg_c, corner_radius=10, border_width=1, border_color=bd_c)
+            fr.pack(fill="x", pady=5)
+            ctk.CTkLabel(fr, text=title, font=ctk.CTkFont(size=12, weight="bold"), text_color=fg_c).pack(anchor="w", padx=12, pady=(8, 4))
+            return fr
+
+        # 1) Yazım farkları
+        c1 = _sec_card(
+            self.L("1. Yazım Farkları (Benzer Alt Temalar)", "1. Spelling Variants (Similar Subthemes)", "1. Schreibvarianten"),
+            "#FFFBEB", "#FDE68A", "#92400E"
+        )
+        if not ds["variant_groups"]:
+            ctk.CTkLabel(c1, text=self.L("✓ Alt temalar arasında yazım farkı tespit edilmedi.", "✓ No spelling variants detected.", "✓ Keine Schreibvarianten gefunden."), text_color="#059669", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=(0, 8))
+        else:
+            for grp in ds["variant_groups"]:
+                row_g = ctk.CTkFrame(c1, fg_color="transparent")
+                row_g.pack(fill="x", padx=12, pady=2)
+                labels_str = "  |  ".join(f'"{m} - {s}" ({cnt})' for m, s, cnt in grp)
+                ctk.CTkLabel(row_g, text=f"⚠ {labels_str}", font=ctk.CTkFont(size=12), text_color="#78350F").pack(side="left")
+                target_m, target_s, _ = max(grp, key=lambda x: x[2])
+
+                def _merge_grp(g=grp, tm=target_m, ts=target_s):
+                    total_upd = 0
+                    for om, os_lbl, _ in g:
+                        if (om, os_lbl) != (tm, ts):
+                            total_upd += self.mgr.rename_descriptive_theme(om, os_lbl, tm, ts)
+                    messagebox.showinfo(
+                        self.L("Birleştirildi", "Merged", "Zusammengeführt"),
+                        self.L(f"{total_upd} blok '{tm} - {ts}' olarak birleştirildi.", f"Merged {total_upd} blocks into '{tm} - {ts}'.", f"{total_upd} Blöcke zusammengeführt."),
+                    )
+                    self._show_descriptive_consistency_audit()
+
+                ctk.CTkButton(
+                    row_g, text=self.L(f"🔀 '{target_s}' ile Birleştir", f"🔀 Merge into '{target_s}'", f"🔀 Zusammenführen"),
+                    height=26, fg_color="#D97706", hover_color="#B45309", font=ctk.CTkFont(size=11, weight="bold"), command=_merge_grp
+                ).pack(side="right", padx=4)
+
+        # 2) Çerçeve dışı etiketler
+        c2 = _sec_card(
+            self.L("2. Çerçeve Dışı Ana Temalar", "2. Out-of-Framework Main Themes", "2. Themen außerhalb des Rahmens"),
+            "#FEF2F2", "#FECACA", "#991B1B"
+        )
+        fw_low = {f.lower() for f in ds["defined_fw"]}
+        if not fw_low:
+            ctk.CTkLabel(c2, text=self.L("ℹ️ Yukarıdaki 'Tanımlı Ana Temalar' kutusuna ana temalarınızı girerseniz çerçeve dışı etiketler burada denetlenir.", "ℹ️ Enter your defined main themes above to check out-of-framework tags.", "ℹ️ Definierte Hauptthemen oben eingeben."), text_color="#64748B", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=(0, 8))
+        else:
+            out_fw = [mk for mk in ds["main_tree"].keys() if mk.lower() not in fw_low and not mk.startswith(("Genel /", "General /", "Allgemein /"))]
+            if not out_fw:
+                ctk.CTkLabel(c2, text=self.L("✓ Tüm ana temalar tanımlı çerçeve içinde.", "✓ All main themes match the defined framework.", "✓ Alle Hauptthemen im Rahmen."), text_color="#059669", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=(0, 8))
             else:
-                for th_k, cat_map in tree.items():
-                    lines_out.append(f"▸ {self.L('TEMA', 'THEME', 'THEMA')}: {th_k}")
-                    for ct_k, code_map in cat_map.items():
-                        lines_out.append(f"   ↳ {self.L('KATEGORİ', 'CATEGORY', 'KATEGORIE')}: {ct_k}")
-                        for cd_k, items in code_map.items():
-                            lines_out.append(f"      • {self.L('KOD', 'CODE', 'CODE')}: {cd_k} ({len(items)})")
-                            for iv_id, ts, spk, txt, note in items:
-                                lines_out.append(f"         - [{iv_id} · {ts} | {spk}]: \"{txt}\"")
-                                if note:
-                                    lines_out.append(f"           └─ {self.L('Saha Notu', 'Field Note', 'Feldnotiz')}: {note}")
-                    lines_out.append("")
+                for omk in out_fw:
+                    ctk.CTkLabel(c2, text=f"⚠ '{omk}' tanımlı ana tema listesinde yer almıyor.", text_color="#991B1B", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=2)
 
-        self.aqda_output.delete("1.0", "end")
-        self.aqda_output.insert("1.0", "\n".join(lines_out))
+        # 3) Eksikler
+        c3 = _sec_card(
+            self.L("3. Eksik İşaretlemeler (Etiket / Alıntı Uyumsuzluğu)", "3. Missing Tags / Quotes", "3. Fehlende Markierungen"),
+            "#F8FAFC", "#CBD5E1", "#1E293B"
+        )
+        if not ds["unquoted_tagged"] and not ds["untagged_quotes"]:
+            ctk.CTkLabel(c3, text=self.L("✓ Etiketsiz alıntı veya alıntısız etiket bulunmuyor.", "✓ No missing tags or unchecked quotes.", "✓ Keine fehlenden Markierungen."), text_color="#059669", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=(0, 8))
+        else:
+            for iv_id, pp, ts, th, txt in ds["unquoted_tagged"][:25]:
+                ctk.CTkLabel(c3, text=f"⚠ [{iv_id} · {ts}] Tema var ('{th}') ama ⭐ Alıntı işaretli değil: \"{txt[:80]}...\"", text_color="#B45309", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=14, pady=1)
+            for iv_id, pp, ts, txt in ds["untagged_quotes"][:25]:
+                ctk.CTkLabel(c3, text=f"⚠ [{iv_id} · {ts}] ⭐ Alıntı işaretli ama Tema etiketi boş: \"{txt[:80]}...\"", text_color="#991B1B", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=14, pady=1)
+
+        # 4) Dağılım (Hiç kullanılmamış ana temalar & tek katılımcıya dayanan alt temalar)
+        c4 = _sec_card(
+            self.L("4. Dağılım Kontrolü (Zayıf Noktalar)", "4. Distribution Check (Weak Spots)", "4. Verteilungsprüfung"),
+            "#EEF2FF", "#C7D2FE", "#3730A3"
+        )
+        unused_mains = [mk for mk, sm in ds["main_tree"].items() if sum(len(v) for v in sm.values()) == 0]
+        single_p_subs = []
+        for mk, sm in ds["main_tree"].items():
+            for sk, items in sm.items():
+                pset = {it["primary_p"] for it in items}
+                if len(pset) == 1:
+                    single_p_subs.append((mk, sk, next(iter(pset)), len(items)))
+        if not unused_mains and not single_p_subs:
+            ctk.CTkLabel(c4, text=self.L("✓ Kullanılmamış ana tema veya tek katılımcılı alt tema yok.", "✓ No unused main themes or single-participant subthemes.", "✓ Keine Schwachstellen gefunden."), text_color="#059669", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=(0, 8))
+        else:
+            for um in unused_mains:
+                ctk.CTkLabel(c4, text=f"⚠ Kullanılmamış Ana Tema: '{um}' (0 blok)", text_color="#991B1B", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=2)
+            for mk, sk, pc, cnt in single_p_subs:
+                ctk.CTkLabel(c4, text=f"⚠ Tek katılımcıya dayanan alt tema: '{mk} - {sk}' (Sadece {pc}, {cnt} blok)", text_color="#B45309", font=ctk.CTkFont(size=12)).pack(anchor="w", padx=14, pady=2)
+
+        self.aqda_status.configure(text=self.L("2- Consistency Audit tamamlandı.", "2- Consistency Audit complete.", "2- Konsistenzprüfung abgeschlossen."))
+
+    # ---- 3. Theme Hierarchy (2-pane: Left Tree + Move/Merge, Right Quote Panel) ----
+    def _show_descriptive_hierarchy(self, selected_pair=None):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "hierarchy"
+        ds = self._collect_descriptive_dataset()
+        self._show_aqda_rich_stage()
+        total_p = ds["total_p"]
+
+        split = ctk.CTkFrame(self.aqda_rich_frame, fg_color="transparent")
+        split.pack(fill="both", expand=True, padx=8, pady=8)
+
+        left_pane = ctk.CTkFrame(split, fg_color="#F8FAFC", width=430, corner_radius=10, border_width=1, border_color="#CBD5E1")
+        left_pane.pack(side="left", fill="y", padx=(0, 6))
+        left_pane.pack_propagate(False)
+
+        right_pane = ctk.CTkFrame(split, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#CBD5E1")
+        right_pane.pack(side="right", fill="both", expand=True)
+
+        ctk.CTkLabel(left_pane, text=self.L("🌳 Ana Tema → Alt Tema Ağacı", "🌳 Main Theme → Subtheme Tree", "🌳 Themenbaum"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=10, pady=(8, 4))
+        tree_scroll = ctk.CTkScrollableFrame(left_pane, fg_color="#FFFFFF", corner_radius=8)
+        tree_scroll.pack(fill="both", expand=True, padx=8, pady=(0, 6))
+
+        # Bottom move/merge bar on left pane
+        mv_bar = ctk.CTkFrame(left_pane, fg_color="#EEF2FF", corner_radius=8)
+        mv_bar.pack(fill="x", padx=8, pady=(0, 8))
+        mv_lbl = ctk.CTkLabel(mv_bar, text=self.L("Taşımak/birleştirmek için bir alt tema seçin", "Select a subtheme to move/merge", "Unterthema wählen"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#3730A3")
+        mv_lbl.pack(anchor="w", padx=8, pady=(6, 2))
+        mv_row = ctk.CTkFrame(mv_bar, fg_color="transparent")
+        mv_row.pack(fill="x", padx=8, pady=(0, 6))
+        mv_entry = ctk.CTkEntry(mv_row, height=26, placeholder_text=self.L("Hedef: Ana tema - Alt tema", "Target: Main - Subtheme", "Ziel: Haupt - Unterthema"), fg_color="#FFFFFF", font=ctk.CTkFont(size=11))
+        mv_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        cur_sel = {"main": None, "sub": None}
+
+        def _do_move_merge():
+            if not cur_sel["main"] or not cur_sel["sub"]:
+                return
+            tgt_raw = mv_entry.get().strip()
+            if not tgt_raw:
+                return
+            nm, ns = self._parse_descriptive_theme(tgt_raw)
+            cnt = self.mgr.rename_descriptive_theme(cur_sel["main"], cur_sel["sub"], nm or cur_sel["main"], ns)
+            messagebox.showinfo(
+                self.L("Güncellendi", "Updated", "Aktualisiert"),
+                self.L(f"{cnt} blok '{nm} - {ns}' olarak güncellendi.", f"Updated {cnt} blocks.", f"{cnt} Blöcke aktualisiert."),
+            )
+            self._show_descriptive_hierarchy(selected_pair=(nm or cur_sel["main"], ns or ""))
+
+        ctk.CTkButton(mv_row, text=self.L("Taşı/Birleştir", "Move/Merge", "Verschieben"), width=95, height=26, fg_color="#4F46E5", font=ctk.CTkFont(size=11, weight="bold"), command=_do_move_merge).pack(side="right")
+
+        ctk.CTkLabel(right_pane, text=self.L("💬 Seçili Alt Tema Alıntıları (Katılımcı & Profil)", "💬 Selected Subtheme Quotes (Grouped by Participant)", "💬 Zitate nach Teilnehmer"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=10, pady=(8, 4))
+        q_scroll = ctk.CTkScrollableFrame(right_pane, fg_color="#FFFFFF")
+        q_scroll.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        def _render_right_quotes(mk: str, sk: str):
+            cur_sel["main"], cur_sel["sub"] = mk, sk
+            mv_lbl.configure(text=f"Seçili: {mk} - {sk}")
+            mv_entry.delete(0, "end")
+            mv_entry.insert(0, f"{mk} - {sk}")
+            for w in q_scroll.winfo_children():
+                w.destroy()
+            items = ds["main_tree"].get(mk, {}).get(sk, [])
+            if not items:
+                ctk.CTkLabel(q_scroll, text=self.L("Bu başlık altında alıntı yok.", "No quotes under this item.", "Keine Zitate."), text_color="#94A3B8").pack(pady=30)
+                return
+            by_p = {}
+            for it in items:
+                by_p.setdefault(it["primary_p"], []).append(it)
+            for pc, p_items in by_p.items():
+                p_card = ctk.CTkFrame(q_scroll, fg_color="#F8FAFC", corner_radius=8, border_width=1, border_color="#E2E8F0")
+                p_card.pack(fill="x", pady=4)
+                prof_hdr = self._format_participant_profile_short(pc)
+                ctk.CTkLabel(p_card, text=f"👤 {prof_hdr}", font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=10, pady=(6, 2))
+                for it in p_items:
+                    ctk.CTkLabel(p_card, text=f"  [{it['ts']}] \"{it['text']}\"", font=ctk.CTkFont(size=12), text_color="#0F172A", wraplength=540, justify="left").pack(anchor="w", padx=12, pady=(1, 4))
+                    if it["note"]:
+                        ctk.CTkLabel(p_card, text=f"     📌 {it['note']}", font=ctk.CTkFont(size=11), text_color="#92400E").pack(anchor="w", padx=14, pady=(0, 4))
+
+        first_pair = selected_pair
+        for mk, sub_map in ds["main_tree"].items():
+            m_items = [it for v in sub_map.values() for it in v]
+            m_p = {it["primary_p"] for it in m_items}
+            m_warn = " ⚠ kullanılmadı" if len(m_items) == 0 else ""
+            m_txt = f"{'▼' if sub_map else '▷'} {mk}   ({len(m_items)} blok · {len(m_p)}/{total_p} katılımcı){m_warn}"
+            ctk.CTkLabel(tree_scroll, text=m_txt, font=ctk.CTkFont(size=12, weight="bold"), text_color="#991B1B" if m_warn else "#0F172A", anchor="w").pack(fill="x", padx=6, pady=(6, 2))
+            for sk, items in sub_map.items():
+                if not first_pair:
+                    first_pair = (mk, sk)
+                s_p = {it["primary_p"] for it in items}
+                s_warn = " ⚠" if len(s_p) == 1 else ""
+                btn_txt = f"  ├ {sk}   ({len(items)} blok · {len(s_p)} katılımcı){s_warn}"
+                ctk.CTkButton(
+                    tree_scroll, text=btn_txt, height=28, anchor="w",
+                    fg_color="#EEF2FF" if first_pair == (mk, sk) else "#F8FAFC",
+                    hover_color="#DBEAFE", text_color="#B45309" if s_warn else "#1E293B",
+                    font=ctk.CTkFont(size=11),
+                    command=lambda m=mk, s=sk: _render_right_quotes(m, s),
+                ).pack(fill="x", padx=12, pady=1)
+
+        if first_pair and first_pair[0] in ds["main_tree"] and first_pair[1] in ds["main_tree"][first_pair[0]]:
+            _render_right_quotes(first_pair[0], first_pair[1])
+
+        self.aqda_status.configure(text=self.L("3- Theme Hierarchy: Sol taraftan alt tema seçip sağda katılımcı profilli alıntıları inceleyebilir veya taşıyabilirsiniz.", "3- Theme Hierarchy: Select a subtheme on the left to inspect or move/merge.", "3- Themen-Hierarchie geladen."))
+
+    # ---- 4. Participant x Subtheme Matrix ----
+    def _show_descriptive_matrix(self):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "matrix"
+        ds = self._collect_descriptive_dataset()
+        self._show_aqda_rich_stage()
+
+        p_list = ds["all_participants"]
+        scroll = ctk.CTkScrollableFrame(self.aqda_rich_frame, fg_color="#FFFFFF")
+        scroll.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # Header
+        hdr = ctk.CTkFrame(scroll, fg_color="#0F172A", corner_radius=6)
+        hdr.pack(fill="x", pady=(2, 4))
+        ctk.CTkLabel(hdr, text=self.L("Alt tema", "Subtheme", "Unterthema"), width=250, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+        for pc in p_list:
+            ctk.CTkLabel(hdr, text=pc, width=44, anchor="center", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=2, pady=6)
+        ctk.CTkLabel(hdr, text=self.L("Profil Özeti (4. Sekme)", "Profile Summary", "Profilübersicht"), width=260, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+
+        row_idx = 0
+        for mk, sub_map in ds["main_tree"].items():
+            for sk, items in sub_map.items():
+                bg = "#F8FAFC" if row_idx % 2 == 0 else "#FFFFFF"
+                row_idx += 1
+                r_fr = ctk.CTkFrame(scroll, fg_color=bg, corner_radius=4, border_width=1, border_color="#E2E8F0")
+                r_fr.pack(fill="x", pady=1)
+                ctk.CTkLabel(r_fr, text=f"{mk} - {sk}", width=250, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A").pack(side="left", padx=6, pady=5)
+                counts_by_p = {}
+                for it in items:
+                    counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
+                for pc in p_list:
+                    cnt = counts_by_p.get(pc, 0)
+                    cell_txt = f"● ({cnt})" if cnt > 1 else ("●" if cnt == 1 else "")
+                    ctk.CTkLabel(
+                        r_fr, text=cell_txt, width=44, anchor="center",
+                        fg_color="#DBEAFE" if cnt else "transparent",
+                        text_color="#1E3A8A", font=ctk.CTkFont(size=11, weight="bold"), corner_radius=4,
+                    ).pack(side="left", padx=2, pady=4)
+                prof_sum = self._summarize_group_profiles(set(counts_by_p.keys()))
+                ctk.CTkLabel(r_fr, text=prof_sum, width=260, anchor="w", font=ctk.CTkFont(size=11), text_color="#475569", wraplength=250, justify="left").pack(side="left", padx=6, pady=4)
+
+        self.aqda_status.configure(text=self.L("4- Alt Tema Matrisi: Katılımcıların alt temalara katkısı ve 4. sekme profil özetleri gösteriliyor.", "4- Subtheme Matrix: Showing participant contributions and profile summaries.", "4- Unterthemen-Matrix geladen."))
+
+    # ---- 5. Bulgular İskeleti (Thesis Findings Skeleton) ----
+    def _build_findings_skeleton_lines(self) -> list:
+        ds = self._collect_descriptive_dataset()
+        total_p = ds["total_p"]
+        out = [
+            self.L(
+                "=== BULGULAR İSKELETİ (BETİMSEL ANALİZ) ===",
+                "=== FINDINGS SKELETON (DESCRIPTIVE ANALYSIS) ===",
+                "=== ERGEBNISSTRUKTUR (DESKRIPTIVE ANALYSE) ===",
+            ),
+            "",
+        ]
+        m_num = 0
+        for mk, sub_map in ds["main_tree"].items():
+            if not sub_map:
+                continue
+            m_num += 1
+            out.append(f"{m_num}. {mk}")
+            out.append(self.L(
+                "[Araştırmacı yorumu: temanın genel değerlendirmesi]",
+                "[Researcher commentary: overall evaluation of the theme]",
+                "[Kommentar des Forschers: Gesamtbewertung des Themas]",
+            ))
+            out.append("")
+            for s_num, (sk, items) in enumerate(sub_map.items(), 1):
+                p_set = {it["primary_p"] for it in items}
+                opp_tag = self.L(" (tek katılımcı / azınlık görüş)", " (single participant / minority view)", " (Einzelmeinung)") if len(p_set) == 1 else ""
+                out.append(f"{m_num}.{s_num} {sk}{opp_tag}")
+                prof_s = self._summarize_group_profiles(p_set)
+                out.append(self.L(
+                    f"   {len(p_set)}/{total_p} katılımcı · {len(items)} alıntı · Profil: {prof_s}",
+                    f"   {len(p_set)}/{total_p} participants · {len(items)} quotes · Profile: {prof_s}",
+                    f"   {len(p_set)}/{total_p} Teilnehmer · {len(items)} Zitate · Profil: {prof_s}",
+                ))
+                for it in items:
+                    out.append(f"   | \"{it['text']}\" ({it['primary_p']}, {it['ts']})")
+                out.append(self.L("   [Araştırmacı yorumu]", "   [Researcher commentary]", "   [Kommentar des Forschers]"))
+                out.append("")
+        if m_num == 0:
+            out.append(self.L(
+                "Henüz 2. Sekmede 'Ana tema - Alt tema' etiketi ve alıntı işaretlenmedi.",
+                "No 'Main theme - Subtheme' tags and quotes marked in Tab 2 yet.",
+                "Noch keine 'Hauptthema - Unterthema'-Tags in Tab 2 markiert.",
+            ))
+        return out
+
+    def _show_descriptive_findings_skeleton(self):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "findings"
+        lines = self._build_findings_skeleton_lines()
+        self._show_aqda_text_stage("\n".join(lines))
+        self.aqda_status.configure(text=self.L(
+            "5- Bulgular İskeleti hazır. '📘 Word (.docx)' butonuyla doğrudan tezin Bulgular bölümüne aktarabilirsiniz.",
+            "5- Findings Skeleton ready. Click '📘 Word (.docx)' to export directly for your thesis.",
+            "5- Ergebnisstruktur bereit. Mit '📘 Word (.docx)' exportieren.",
+        ))
+
+    def _render_aqda_structured_summary(self):
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_active_view = "content_matrix"
+        interviews = self.mgr.data.get("interviews", [])
+        lines_out = []
+        # Content Analysis (Inductive): Theme -> Category -> Code -> Segments
+        tree = {}
+        themes_set, cats_set, codes_set = set(), set(), set()
+        total_coded = 0
+        for iv in interviews:
+            iv_id = iv.get("id", "")
+            for s in self.mgr.load_interview_transcript(iv):
+                cd = str(s.get("code_label", "") or "").strip()
+                ct = str(s.get("category_label", "") or "").strip()
+                th = str(s.get("quote_theme", "") or "").strip()
+                is_q = bool(s.get("is_quote", False))
+                if not (cd or ct or th or is_q):
+                    continue
+                th_k = th or self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")
+                ct_k = ct or self.L("(Kategorisiz)", "(No Category)", "(Ohne Kategorie)")
+                cd_k = cd or self.L("(Kodsuz Alıntı)", "(Uncoded Quote)", "(Ohne Code)")
+                if th:
+                    themes_set.add(th)
+                if ct:
+                    cats_set.add(ct)
+                if cd:
+                    codes_set.add(cd)
+                ts = format_ts_hms(float(s.get("start") or 0.0))
+                spk = str(s.get("speaker", "")).strip()
+                txt = str(s.get("text", "")).strip()
+                note = str(s.get("note", "")).strip()
+                tree.setdefault(th_k, {}).setdefault(ct_k, {}).setdefault(cd_k, []).append((iv_id, ts, spk, txt, note))
+                total_coded += 1
+
+        lines_out.append(self.L(
+            "=== İÇERİKSAL ANALİZ (TÜMEVARIM) — KOD / KATEGORİ / TEMA MATRİSİ ===",
+            "=== CONTENT ANALYSIS (INDUCTIVE) — CODE / CATEGORY / THEME MATRIX ===",
+            "=== INHALTSANALYSE (INDUKTIV) — CODE / KATEGORIE / THEMA-MATRIX ===",
+        ))
+        lines_out.append(self.L(
+            f"Tema: {len(themes_set)}  |  Kategori: {len(cats_set)}  |  Kod: {len(codes_set)}  |  Kodlanan Birim: {total_coded}\n",
+            f"Themes: {len(themes_set)}  |  Categories: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Coded Units: {total_coded}\n",
+            f"Themen: {len(themes_set)}  |  Kategorien: {len(cats_set)}  |  Codes: {len(codes_set)}  |  Kodierte Einheiten: {total_coded}\n",
+        ))
+        if not tree:
+            lines_out.append(self.L(
+                "Henüz 2. Sekmede (Deşifre Stüdyosu) Kod / Kategori / Tema girilmedi.\n"
+                "2. Sekmeden satırlara Kod, Kategori ve Tema ekleyip kaydedin veya yukarıdan 'Otomatik Kod Önerisi' çalıştırın.",
+                "No Codes / Categories / Themes have been entered in Tab 2 (Transcript Studio) yet.\n"
+                "Add Code, Category, and Theme in Tab 2 and save, or run 'Auto Code Suggestions' above.",
+                "In Tab 2 (Transkript-Studio) wurden noch keine Codes/Kategorien/Themen eingegeben.",
+            ))
+        else:
+            for th_k, cat_map in tree.items():
+                lines_out.append(f"▸ {self.L('TEMA', 'THEME', 'THEMA')}: {th_k}")
+                for ct_k, code_map in cat_map.items():
+                    lines_out.append(f"   ↳ {self.L('KATEGORİ', 'CATEGORY', 'KATEGORIE')}: {ct_k}")
+                    for cd_k, items in code_map.items():
+                        lines_out.append(f"      • {self.L('KOD', 'CODE', 'CODE')}: {cd_k} ({len(items)})")
+                        for iv_id, ts, spk, txt, note in items:
+                            lines_out.append(f"         - [{iv_id} · {ts} | {spk}]: \"{txt}\"")
+                            if note:
+                                lines_out.append(f"           └─ {self.L('Saha Notu', 'Field Note', 'Feldnotiz')}: {note}")
+                lines_out.append("")
+
+        self._show_aqda_text_stage("\n".join(lines_out))
         self.aqda_status.configure(
             text=self.L(
                 "2. Sekmedeki güncel kodlama sonuçları gösteriliyor. AI analizi için yukarıdaki butonları kullanabilirsiniz.",
@@ -2589,6 +3215,38 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 "Aktuelle Kodierungsergebnisse aus Tab 2 werden angezeigt.",
             )
         )
+
+    def _export_descriptive_excel(self):
+        import openpyxl
+        ds = self._collect_descriptive_dataset()
+        p_list = ds["all_participants"]
+        total_p = ds["total_p"]
+        out_path = os.path.join(self.mgr.project_dir, f"{self.mgr.data.get('project_name')}_Betimsel_Analiz.xlsx")
+        wb = openpyxl.Workbook()
+
+        # Sheet 1: Descriptive Summary
+        ws1 = wb.active
+        ws1.title = "Descriptive Summary"
+        ws1.append(["Ana tema", "Alt tema", f"Katılımcı (n / {total_p})", "Alıntı", "Katılımcı kodları"])
+        for mk, sub_map in ds["main_tree"].items():
+            for sk, items in sub_map.items():
+                p_set = sorted({it["primary_p"] for it in items})
+                ws1.append([mk, sk, f"{len(p_set)} / {total_p}", len(items), ", ".join(p_set)])
+
+        # Sheet 2: Participant x Subtheme Matrix
+        ws2 = wb.create_sheet("Alt Tema Matrisi")
+        ws2.append(["Alt tema"] + p_list + ["Profil Özeti"])
+        for mk, sub_map in ds["main_tree"].items():
+            for sk, items in sub_map.items():
+                counts_by_p = {}
+                for it in items:
+                    counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
+                row_vals = [f"{mk} - {sk}"] + [("●" if counts_by_p.get(pc, 0) > 0 else "") for pc in p_list]
+                row_vals.append(self._summarize_group_profiles(set(counts_by_p.keys())))
+                ws2.append(row_vals)
+
+        wb.save(out_path)
+        open_path_crossplatform(out_path)
 
     def _run_aqda_task(self, task_kind: str):
         llm_fn = getattr(self.app, "_run_llm", None)
@@ -2600,10 +3258,17 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             messagebox.showinfo("Veri Yok", "Analiz için önce projeye en az bir görüşme ekleyin.")
             return
 
-        for b in self._aqda_btns:
-            b.configure(state="disabled")
+        if not self._confirm_interrupt_aqda():
+            return
+        self._aqda_run_token += 1
+        my_token = self._aqda_run_token
+        self._aqda_running = True
+        if hasattr(self.app, "cancel_requested"):
+            self.app.cancel_requested = False
+
+        self._aqda_active_view = "ai"
         self.aqda_status.configure(text=self.L("⏳ Yerel AI nitel analiz yapıyor, lütfen bekleyin...", "⏳ Local AI is analyzing, please wait...", "⏳ Lokale KI analysiert, bitte warten..."))
-        self.aqda_output.delete("1.0", "end")
+        self._show_aqda_text_stage("")
 
         mode = self.get_analysis_mode()
 
@@ -2614,7 +3279,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 for iv in interviews:
                     p_str = ",".join(iv.get("participant_codes", []))
                     for s in self.mgr.load_interview_transcript(iv):
-                        ts = format_ts_hms(float(s.get("start", 0.0)))
+                        ts = format_ts_hms(float(s.get("start") or 0.0))
                         txt = str(s.get("text", "")).strip()
                         if not txt:
                             continue
@@ -2629,8 +3294,15 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                                 coded_by_theme.setdefault(key_lbl, []).append(f"[{iv['id']} | {ts}] {txt}")
                         else:
                             if s.get("is_quote") or th:
-                                th_lbl = th or "Genel"
+                                main_t, sub_t = self._parse_descriptive_theme(th)
+                                if main_t and sub_t:
+                                    th_lbl = f"{main_t} - {sub_t}"
+                                else:
+                                    th_lbl = main_t or "Genel"
                                 coded_by_theme.setdefault(th_lbl, []).append(f"[{iv['id']} | {ts}] {txt}")
+
+                if my_token != self._aqda_run_token:
+                    return
 
                 if task_kind == "suggest":
                     if mode == "content":
@@ -2643,8 +3315,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     else:
                         sys_p = (
                             "Sen nitel araştırma (Betimsel / Tümdengelim Analiz) uzmanısın. Verilen görüşme metinlerini analiz et ve "
-                            "en önemli 8-15 Tema & Alıntı önerisi çıkar. Her öneri için format:\n"
-                            "- **TEMA ADI**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
+                            "Bulgular iskeleti oluşturacak şekilde 'Ana tema - Alt tema' biçiminde 8-15 öneri çıkar (karşıt görüşleri ayrı alt temada belirt). Her öneri için format:\n"
+                            "- **ANA TEMA - ALT TEMA**: Kısa açıklama | Örnek alıntı veya zaman damgası\n"
                             "Sadece metne dayalı, akademik ve net yanıt ver."
                         )
                     user_p = "\n".join(all_lines[:140])
@@ -2652,7 +3324,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     themes = list(coded_by_theme.keys())
                     if not themes:
                         res_txt = "Projede henüz 'Alıntı/Tema' olarak işaretlenmiş segment yok. Önce Deşifre Stüdyosu'ndan veya Otomatik Kod Önerisi'nden kodlar oluşturun."
-                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        self.after(0, lambda r=res_txt, tk=my_token: self._finish_aqda_task(r, tk))
                         return
                     sys_p = (
                         "Sen nitel araştırma (QDA) uzmanısın. Aşağıdaki düz kod listesini ve örnek alıntıları "
@@ -2663,7 +3335,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 elif task_kind == "consistency":
                     if not coded_by_theme:
                         res_txt = "Tutarlılık kontrolü için en az 1 kodlanmış alıntı/tema gerekli."
-                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        self.after(0, lambda r=res_txt, tk=my_token: self._finish_aqda_task(r, tk))
                         return
                     sys_p = (
                         "Sen nitel kodlama denetçisisin. Her tema altındaki alıntıları incele; temayla uyumsuz veya "
@@ -2676,7 +3348,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 else:  # codebook
                     if not coded_by_theme:
                         res_txt = "Codebook (Kod Kitabı) üretmek için projede kodlanmış alıntılar veya temalar olmalıdır."
-                        self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+                        self.after(0, lambda r=res_txt, tk=my_token: self._finish_aqda_task(r, tk))
                         return
                     sys_p = (
                         "Sen nitel araştırma metodolojisi uzmanısın. Verilen kodlar ve örnek alıntılar için "
@@ -2689,18 +3361,141 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 res_txt = str(llm_fn(sys_p, user_p, max_tokens=1600, temperature=0.1))
             except Exception as ex:
                 res_txt = self.L(f"❌ Analiz hatası: {ex}", f"❌ Analysis error: {ex}", f"❌ Analysefehler: {ex}")
-            self.after(0, lambda r=res_txt: self._finish_aqda_task(r))
+            self.after(0, lambda r=res_txt, tk=my_token: self._finish_aqda_task(r, tk))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _finish_aqda_task(self, text_out: str):
-        self.aqda_output.delete("1.0", "end")
-        self.aqda_output.insert("1.0", text_out)
+    def _finish_aqda_task(self, text_out: str, run_token: int = None):
+        if run_token is not None and run_token != self._aqda_run_token:
+            return
+        self._aqda_running = False
+        self._show_aqda_text_stage(text_out)
         self.aqda_status.configure(text=self.L("✅ Analiz tamamlandı.", "✅ Analysis complete.", "✅ Analyse abgeschlossen."))
         for b in self._aqda_btns:
             b.configure(state="normal")
 
     def _export_aqda_docx(self):
+        from docx import Document
+        from docx.shared import Pt, RGBColor, Inches
+        mode = self.get_analysis_mode()
+        view = getattr(self, "_aqda_active_view", "summary")
+        proj_name = self.mgr.data.get("project_name") or "FIELD"
+
+        if mode == "descriptive" and view in ("summary", "matrix", "hierarchy", "findings"):
+            ds = self._collect_descriptive_dataset()
+            total_p = ds["total_p"]
+            doc = Document()
+
+            if view == "summary":
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Descriptive_Summary.docx")
+                doc.add_heading(f"{proj_name} — Betimsel Özet Tablosu", level=1)
+                tbl = doc.add_table(rows=1, cols=5)
+                tbl.style = "Table Grid"
+                hdr = tbl.rows[0].cells
+                hdr[0].text = "Ana tema"
+                hdr[1].text = "Alt tema"
+                hdr[2].text = f"Katılımcı (n / {total_p})"
+                hdr[3].text = "Alıntı"
+                hdr[4].text = "Katılımcı kodları"
+                last_m = None
+                for mk, sub_map in ds["main_tree"].items():
+                    for sk, items in sub_map.items():
+                        p_set = sorted({it["primary_p"] for it in items})
+                        r = tbl.add_row().cells
+                        r[0].text = mk if mk != last_m else ""
+                        last_m = mk
+                        r[1].text = sk
+                        r[2].text = f"{len(p_set)} / {total_p}"
+                        r[3].text = str(len(items))
+                        r[4].text = ", ".join(p_set)
+                doc.save(out_path)
+                open_path_crossplatform(out_path)
+                return
+
+            if view == "matrix":
+                p_list = ds["all_participants"]
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Alt_Tema_Matrisi.docx")
+                doc.add_heading(f"{proj_name} — Katılımcı × Alt Tema Matrisi", level=1)
+                tbl = doc.add_table(rows=1, cols=2 + len(p_list))
+                tbl.style = "Table Grid"
+                hdr = tbl.rows[0].cells
+                hdr[0].text = "Alt tema"
+                for i_p, pc in enumerate(p_list, 1):
+                    hdr[i_p].text = pc
+                hdr[1 + len(p_list)].text = "Profil Özeti"
+                for mk, sub_map in ds["main_tree"].items():
+                    for sk, items in sub_map.items():
+                        counts_by_p = {}
+                        for it in items:
+                            counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
+                        r = tbl.add_row().cells
+                        r[0].text = f"{mk} - {sk}"
+                        for i_p, pc in enumerate(p_list, 1):
+                            r[i_p].text = "●" if counts_by_p.get(pc, 0) > 0 else ""
+                        r[1 + len(p_list)].text = self._summarize_group_profiles(set(counts_by_p.keys()))
+                doc.save(out_path)
+                open_path_crossplatform(out_path)
+                return
+
+            if view == "hierarchy":
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Tema_Hiyerarsisi.docx")
+                doc.add_heading(f"{proj_name} — Tema Hiyerarşisi (Bulgular İskeleti)", level=1)
+                m_idx = 0
+                for mk, sub_map in ds["main_tree"].items():
+                    if not sub_map:
+                        continue
+                    m_idx += 1
+                    doc.add_heading(f"{m_idx}. {mk}", level=1)
+                    for s_idx, (sk, items) in enumerate(sub_map.items(), 1):
+                        p_set = {it["primary_p"] for it in items}
+                        doc.add_heading(f"{m_idx}.{s_idx} {sk} (n={len(p_set)}/{total_p})", level=2)
+                        for it in items:
+                            p = doc.add_paragraph()
+                            p.paragraph_format.left_indent = Inches(0.25)
+                            r_c = p.add_run(f"[{it['primary_p']} · {it['ts']}] ")
+                            r_c.bold = True
+                            p.add_run(f"\"{it['text']}\"")
+                doc.save(out_path)
+                open_path_crossplatform(out_path)
+                return
+
+            if view == "findings":
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Bulgular_Iskeleti.docx")
+                doc.add_heading(f"{proj_name} — Bulgular İskeleti", level=0)
+                m_idx = 0
+                for mk, sub_map in ds["main_tree"].items():
+                    if not sub_map:
+                        continue
+                    m_idx += 1
+                    doc.add_heading(f"{m_idx}. {mk}", level=1)
+                    p_comm = doc.add_paragraph()
+                    rc = p_comm.add_run("[Araştırmacı yorumu: temanın genel değerlendirmesi]")
+                    rc.italic = True
+                    rc.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+                    for s_idx, (sk, items) in enumerate(sub_map.items(), 1):
+                        p_set = {it["primary_p"] for it in items}
+                        opp = " (karşıt / azınlık görüş)" if len(p_set) == 1 else ""
+                        doc.add_heading(f"{m_idx}.{s_idx} {sk}{opp}", level=2)
+                        prof_s = self._summarize_group_profiles(p_set)
+                        p_meta = doc.add_paragraph()
+                        rm = p_meta.add_run(f"{len(p_set)}/{total_p} katılımcı · {len(items)} alıntı · Profil: {prof_s}")
+                        rm.bold = True
+                        rm.font.size = Pt(10)
+                        rm.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
+                        for it in items:
+                            pq = doc.add_paragraph()
+                            pq.paragraph_format.left_indent = Inches(0.3)
+                            rq = pq.add_run(f"\"{it['text']}\" ")
+                            rq.italic = True
+                            pq.add_run(f"({it['primary_p']}, {it['ts']})")
+                        p_sub_c = doc.add_paragraph()
+                        rsc = p_sub_c.add_run("[Araştırmacı yorumu]")
+                        rsc.italic = True
+                        rsc.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+                doc.save(out_path)
+                open_path_crossplatform(out_path)
+                return
+
         content = self.aqda_output.get("1.0", "end").strip()
         if not content:
             messagebox.showinfo(
@@ -2708,12 +3503,17 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 self.L("Önce bir analiz çalıştırın.", "Please run an analysis first.", "Bitte führen Sie zuerst eine Analyse durch."),
             )
             return
-        from docx import Document
-        out_path = os.path.join(self.mgr.project_dir, f"{self.mgr.data.get('project_name')}_AQDA_Analiz.docx")
+        out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_AQDA_Analiz.docx")
         doc = Document()
-        doc.add_heading(f"{self.mgr.data.get('project_name')} — AI Nitel Analiz (AQDA)", level=1)
+        doc.add_heading(f"{proj_name} — AI Nitel Analiz (AQDA)", level=1)
         for line in content.splitlines():
-            doc.add_paragraph(line)
+            s_ln = line.strip()
+            if re.match(r"^\d+\.\s+(ANA TEMA|MAIN THEME|HAUPTTHEMA):", s_ln) or s_ln.startswith("▸ "):
+                doc.add_heading(s_ln, level=2)
+            elif re.match(r"^\d+\.\d+\.\s+(Alt Tema|Subtheme|Unterthema):", s_ln) or s_ln.startswith("↳ "):
+                doc.add_heading(s_ln, level=3)
+            else:
+                doc.add_paragraph(line)
         doc.save(out_path)
         open_path_crossplatform(out_path)
 

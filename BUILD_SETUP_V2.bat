@@ -18,6 +18,13 @@ set CTK_PATH=%SITE_PKGS%\customtkinter
   --add-data "C:\Users\lenovo\Desktop\ilber\icons;icons" ^
   --add-data "C:\Users\lenovo\Desktop\ilber\ilber_logo.jpg;." ^
   --add-data "C:\Users\lenovo\Desktop\ilber\ilber_logo.ico;." ^
+  --add-data "C:\Users\lenovo\Desktop\ilber\ilber_finans_terim_bankasi_TR-EN-DE.csv;." ^
+  --add-data "C:\Users\lenovo\Desktop\ilber\ilber_deyimler_TR-EN-DE.csv;." ^
+  --add-data "C:\Users\lenovo\Desktop\ilber\ilber_genel_terim_bankasi_25dil.csv;." ^
+  --add-data "C:\Users\lenovo\Desktop\ilber\diarization_models;diarization_models" ^
+  --collect-all="faster_whisper" ^
+  --collect-all="ctranslate2" ^
+  --collect-all="sherpa_onnx" ^
   --collect-data="whisper" ^
   --collect-data="tiktoken_ext" ^
   --collect-data="_sounddevice_data" ^
@@ -30,6 +37,11 @@ set CTK_PATH=%SITE_PKGS%\customtkinter
   --hidden-import="torch" ^
   --hidden-import="torchaudio" ^
   --hidden-import="whisper" ^
+  --hidden-import="faster_whisper" ^
+  --hidden-import="ctranslate2" ^
+  --hidden-import="sherpa_onnx" ^
+  --hidden-import="sacremoses" ^
+  --hidden-import="transformers.models.marian" ^
   --hidden-import="tiktoken" ^
   --hidden-import="tiktoken_ext" ^
   --hidden-import="tiktoken_ext.openai_public" ^
@@ -90,11 +102,20 @@ copy /Y "C:\Users\lenovo\Desktop\ilber\ilber_logo.jpg" "C:\Users\lenovo\Desktop\
 copy /Y "C:\Users\lenovo\Desktop\ilber\ilber_logo.ico" "C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\ilber_logo.ico" >nul
 
 echo FFmpeg Ekleniyor...
-if exist "C:\Users\lenovo\Desktop\ffmpeg_ext\ffmpeg-master-latest-win64-gpl-shared\bin\ffmpeg.exe" (
+if exist "C:\ffmpeg\bin\ffmpeg.exe" (
+    xcopy "C:\ffmpeg\bin\*" "C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\" /Y /E /I >nul
+) else if exist "C:\Users\lenovo\Desktop\ffmpeg_ext\ffmpeg-master-latest-win64-gpl-shared\bin\ffmpeg.exe" (
     xcopy "C:\Users\lenovo\Desktop\ffmpeg_ext\ffmpeg-master-latest-win64-gpl-shared\bin\*" "C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\" /Y /E /I >nul
 ) else (
     copy /Y "C:\Users\lenovo\AppData\Local\Programs\ILBERTech_Platform\*.dll" "C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\" >nul 2>&1
     copy /Y "C:\Users\lenovo\AppData\Local\Programs\ILBERTech_Platform\ff*.exe" "C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\" >nul 2>&1
+)
+
+echo Derlenen EXE uzerinde SELFTEST calistiriliyor...
+"C:\Users\lenovo\Desktop\ilber\dist\ILBERTech_Platform\ILBERTech_Platform.exe" --selftest
+if errorlevel 1 (
+    echo [HATA] SELFTEST basarisiz oldu! Kurulum paketi olusturulmayacak.
+    exit /b 1
 )
 
 echo Inno Setup ile ILBERTech_Platform_Setup_v2.exe Olusturuluyor...

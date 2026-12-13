@@ -4997,22 +4997,8 @@ class ILBERTechV2(ctk.CTk):
                     mark_pauses=mark_pauses,
                 )
 
-                self.after(0, lambda: self._log(logbox, self.L(
-                    "[4] FIELD: Olası ses tanıma hataları için AI kelime önerileri taranıyor...",
-                    "[4] FIELD: Scanning AI word suggestions for potential misheard terms...",
-                    "[4] FIELD: KI-Wortvorschläge werden gescannt..."
-                )))
                 anon_candidates = []
-                _qwen_gguf = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Models", "Qwen2.5-3B-Instruct-Q4_K_M.gguf")
-                if os.path.isfile(_qwen_gguf) and os.path.getsize(_qwen_gguf) >= 1_500_000_000:
-                    ai_suggestions = generate_field_ai_suggestions(self._run_llm, diarized_segments)
-                else:
-                    ai_suggestions = []
-                    self.after(0, lambda: self._log(logbox, self.L(
-                        "      -> [BİLGİ] Yerel AI öneri modeli henüz indirilmediği için adım 4 hızlı geçildi.",
-                        "      -> [INFO] Local AI suggestion model not downloaded yet; skipping step 4 to avoid delay.",
-                        "      -> [INFO] Lokales KI-Vorschlagsmodell noch nicht geladen; Schritt 4 übersprungen."
-                    )))
+                ai_suggestions = []
                 if getattr(self, "cancel_requested", False):
                     raise RuntimeError("__USER_CANCELLED__")
 
@@ -5371,7 +5357,7 @@ if __name__ == "__main__":
         assert hasattr(M2M100ForConditionalGeneration, "from_pretrained"), "M2M100 class invalid!"
         ff_res = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
         assert ff_res.returncode == 0, f"Bundled ffmpeg failed: {ff_res.stderr}"
-        print(f"✅ SELFTEST PASSED | NumPy={np.__version__} | PyTorch={torch.__version__} | llama_cpp={llama_cpp.__version__} | FFmpeg=OK")
+        print(f"[OK] SELFTEST PASSED | NumPy={np.__version__} | PyTorch={torch.__version__} | llama_cpp={llama_cpp.__version__} | FFmpeg=OK")
         sys.exit(0)
 
     app = ILBERTechV2()
