@@ -187,6 +187,9 @@ class FieldProjectManager:
                 ind.setdefault("codes", {})
                 ind.setdefault("categories", {})
                 ind.setdefault("themes", {})
+                ind.setdefault("code_aliases", {})
+                ind.setdefault("intercoder", {})
+                d.setdefault("intercoder_enabled", False)
                 return d
             except Exception:
                 pass
@@ -200,10 +203,28 @@ class FieldProjectManager:
             "profile_fields": list(self.DEFAULT_PROFILE_FIELDS),
             "participants": {},
             "interviews": [],
-            "inductive": {"codes": {}, "categories": {}, "themes": {}},
+            "intercoder_enabled": False,
+            "inductive": {"codes": {}, "categories": {}, "themes": {}, "code_aliases": {}, "intercoder": {}},
         }
         self.save(d)
         return d
+
+    @staticmethod
+    def _atomic_replace(src_tmp: str, dst_path: str):
+        import time as _t
+        for attempt in range(6):
+            try:
+                os.replace(src_tmp, dst_path)
+                return
+            except PermissionError:
+                if attempt < 5:
+                    _t.sleep(0.05)
+                else:
+                    shutil.copyfile(src_tmp, dst_path)
+                    try:
+                        os.remove(src_tmp)
+                    except Exception:
+                        pass
 
     def save(self, data=None):
         with self._lock:
@@ -212,7 +233,7 @@ class FieldProjectManager:
             tmp_p = self.project_json_path + ".tmp"
             with open(tmp_p, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_p, self.project_json_path)
+            self._atomic_replace(tmp_p, self.project_json_path)
             # Keep .ilber_meta.json synced for My Projects & History cards
             try:
                 meta_p = os.path.join(self.project_dir, ".ilber_meta.json")
@@ -452,7 +473,7 @@ class FieldProjectManager:
             tmp_tp = tp + ".tmp"
             with open(tmp_tp, "w", encoding="utf-8") as f:
                 json.dump(segments, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_tp, tp)
+            self._atomic_replace(tmp_tp, tp)
             self.save()
 
     def export_interview_artifacts(self, iv_rec: dict, segments: list):
@@ -630,9 +651,13 @@ class FieldProjectManager:
         if not clean:
             return False
         with self._lock:
-            codes = self.get_inductive_data()["codes"]
+            ind = self.get_inductive_data()
+            codes = ind["codes"]
             if code_id not in codes:
                 return False
+            old_low = self._tr_lower(codes[code_id].get("name", ""))
+            if old_low:
+                ind.setdefault("code_aliases", {})[old_low] = code_id
             codes[code_id]["name"] = clean
             self.save()
             return True
@@ -640,12 +665,21 @@ class FieldProjectManager:
     def merge_inductive_codes(self, source_ids: list, target_id: str) -> int:
         """Merge source code IDs into target_id and update all transcript segments."""
         with self._lock:
-            codes = self.get_inductive_data()["codes"]
+            ind = self.get_inductive_data()
+            codes = ind["codes"]
             if target_id not in codes:
                 return 0
             src_set = {sid for sid in (source_ids or []) if sid in codes and sid != target_id}
             if not src_set:
                 return 0
+            aliases = ind.setdefault("code_aliases", {})
+            for sid in src_set:
+                s_low = self._tr_lower(codes[sid].get("name", ""))
+                if s_low:
+                    aliases[s_low] = target_id
+            for k, v in list(aliases.items()):
+                if v in src_set:
+                    aliases[k] = target_id
             updated = 0
             for iv in self.data.get("interviews", []):
                 segs = self.load_interview_transcript(iv)
@@ -2069,6 +2103,15 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                             c_list.append(cid)
                             self._studio_all_segments[idx]["codes"] = c_list
         self.st_batch_code_entry.delete(0, "end")
+        iv_cur = self._get_active_interview()
+        if iv_cur is not None:
+            self.mgr.save_interview_json_only(iv_cur, self._studio_all_segments)
+        if remove:
+            counts = self.mgr.get_inductive_code_usage_counts()
+            ind_c = self.mgr.get_inductive_data()["codes"]
+            for cid_del in [k for k, v in list(ind_c.items()) if counts.get(k, 0) == 0 and not v.get("category_id") and not str(v.get("definition", "")).strip()]:
+                ind_c.pop(cid_del, None)
+            self.mgr.save()
         self._render_studio_page()
 
     def _refresh_content_mode_bars(self):
@@ -2157,7 +2200,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
     def _open_code_in_workshop(self, code_id: str):
         self._workshop_focus_code_id = code_id
-        self._select_tab("aqda")
+        self._switch_tab("aqda")
 
     def _attach_code_autocomplete(self, entry_w, add_code_cb, suggest_lbl):
         import difflib
@@ -2440,44 +2483,100 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                     right, text="", font=ctk.CTkFont(size=10), text_color="#64748B", anchor="w", cursor="hand2"
                 )
 
-                def _render_chips(seg_ref=s, seg_idx=idx, c_fr=chips_fr, ct_lbl=cat_theme_lbl):
+                def _render_chips(seg_idx=idx, c_fr=chips_fr, ct_lbl=cat_theme_lbl):
                     for cw in c_fr.winfo_children():
                         cw.destroy()
-                    cids = list(seg_ref.get("codes") or [])
-                    ctk.CTkLabel(c_fr, text=self.L("Kodlar:", "Codes:", "Codes:"), font=_lbl_font, text_color="#334155").pack(side="left", padx=(0, 4))
+                    if seg_idx >= len(self._studio_all_segments):
+                        return
+                    cids = list(self._studio_all_segments[seg_idx].get("codes") or [])
+                    row_fr = ctk.CTkFrame(c_fr, fg_color="transparent")
+                    row_fr.pack(fill="x")
+                    ctk.CTkLabel(row_fr, text=self.L("Kodlar:", "Codes:", "Codes:"), font=_lbl_font, text_color="#334155").pack(side="left", padx=(0, 4))
                     if not cids:
-                        ctk.CTkLabel(c_fr, text=self.L("(yok)", "(none)", "(keine)"), font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(side="left")
+                        ctk.CTkLabel(row_fr, text=self.L("(yok)", "(none)", "(keine)"), font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(side="left")
                     first_linked_cid = None
                     ct_parts = []
                     cur_codes = self.mgr.get_inductive_data()["codes"]
+                    cur_line_chars = 8
                     for cid in cids:
                         cobj = cur_codes.get(cid)
                         if not cobj:
                             continue
                         cname = cobj.get("name", cid)
                         cdef = cobj.get("definition", "")
-                        pill = ctk.CTkFrame(c_fr, fg_color="#E0E7FF", corner_radius=6)
+                        if cur_line_chars + len(cname) + 5 > 42:
+                            row_fr = ctk.CTkFrame(c_fr, fg_color="transparent")
+                            row_fr.pack(fill="x", pady=(2, 0))
+                            cur_line_chars = 0
+                        cur_line_chars += len(cname) + 5
+
+                        pill = ctk.CTkFrame(row_fr, fg_color="#E0E7FF", corner_radius=6)
                         pill.pack(side="left", padx=2, pady=1)
-                        p_lbl = ctk.CTkLabel(pill, text=cname, font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A")
+                        p_lbl = ctk.CTkLabel(pill, text=cname, font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A", cursor="hand2")
                         p_lbl.pack(side="left", padx=(5, 2), pady=1)
                         if cdef:
                             p_lbl.bind("<Enter>", lambda _e, w=p_lbl, d=cdef: self._show_code_tooltip(w, d))
                             p_lbl.bind("<Leave>", lambda _e: self._hide_code_tooltip())
 
-                        def _rm_code(target_cid=cid, sr=seg_ref, si=seg_idx):
+                        def _edit_chip_name(_ev=None, target_cid=cid, old_nm=cname, si=seg_idx):
                             self._hide_code_tooltip()
-                            lst = list(sr.get("codes") or [])
-                            if target_cid in lst:
-                                lst.remove(target_cid)
-                            sr["codes"] = lst
+                            dlg = ctk.CTkInputDialog(
+                                text=self.L(
+                                    f"Kodu yeniden adlandır ({old_nm}):",
+                                    f"Rename code ({old_nm}):",
+                                    f"Code umbenennen ({old_nm}):",
+                                ),
+                                title=self.L("Kodu Düzenle", "Rename Code", "Code umbenennen"),
+                            )
+                            new_nm = (dlg.get_input() or "").strip()
+                            if new_nm and new_nm != old_nm:
+                                existing_cid = self.mgr.find_inductive_code_by_name(new_nm)
+                                if existing_cid and existing_cid != target_cid:
+                                    self.mgr.merge_inductive_codes([target_cid], existing_cid)
+                                    lst = list(self._studio_all_segments[si].get("codes") or [])
+                                    lst = [existing_cid if x == target_cid else x for x in lst]
+                                    self._studio_all_segments[si]["codes"] = list(dict.fromkeys(lst))
+                                else:
+                                    self.mgr.rename_inductive_code(target_cid, new_nm)
+                                self._render_studio_page()
+
+                        p_lbl.bind("<Button-1>", _edit_chip_name)
+
+                        def _rm_code(target_cid=cid, si=seg_idx, rc=_render_chips, iv_r=iv, p_w=pill):
+                            self._hide_code_tooltip()
+                            try:
+                                p_w.pack_forget()
+                            except Exception:
+                                pass
                             if si < len(self._studio_all_segments):
+                                lst = list(self._studio_all_segments[si].get("codes") or [])
+                                if target_cid in lst:
+                                    lst.remove(target_cid)
                                 self._studio_all_segments[si]["codes"] = lst
-                            _render_chips()
+                            try:
+                                if iv_r is not None:
+                                    self.mgr.save_interview_json_only(iv_r, self._studio_all_segments)
+                                counts = self.mgr.get_inductive_code_usage_counts()
+                                cobj_chk = self.mgr.get_inductive_data()["codes"].get(target_cid)
+                                if cobj_chk and counts.get(target_cid, 0) == 0 and not cobj_chk.get("category_id") and not str(cobj_chk.get("definition", "")).strip():
+                                    self.mgr.get_inductive_data()["codes"].pop(target_cid, None)
+                                    self.mgr.save()
+                            except Exception as ex:
+                                messagebox.showerror("Save Error", str(ex))
+                            self.after(20, rc)
 
                         ctk.CTkButton(
-                            pill, text="×", width=16, height=16, fg_color="transparent", hover_color="#C7D2FE",
-                            text_color="#4338CA", font=ctk.CTkFont(size=10, weight="bold"), command=_rm_code,
-                        ).pack(side="left", padx=(0, 3))
+                            pill,
+                            text=self.L("Sil", "Del", "Entf"),
+                            width=34,
+                            height=20,
+                            fg_color="#FEE2E2",
+                            hover_color="#FECACA",
+                            text_color="#991B1B",
+                            corner_radius=4,
+                            font=ctk.CTkFont(size=10, weight="bold"),
+                            command=_rm_code,
+                        ).pack(side="left", padx=(2, 3), pady=1)
 
                         ct_txt = self.mgr.get_code_category_theme_label(cid)
                         if ct_txt:
@@ -2511,16 +2610,17 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
                 suggest_lbl = ctk.CTkLabel(right, text="", font=ctk.CTkFont(size=10, weight="bold"), text_color="#D97706", cursor="hand2")
 
-                def _add_code_cb(code_name: str, sr=s, si=idx, rc=_render_chips):
+                def _add_code_cb(code_name: str, si=idx, rc=_render_chips, iv_r=iv):
                     cid = self.mgr.get_or_create_inductive_code(code_name)
                     if not cid:
                         return
-                    lst = list(sr.get("codes") or [])
-                    if cid not in lst:
-                        lst.append(cid)
-                    sr["codes"] = lst
                     if si < len(self._studio_all_segments):
+                        lst = list(self._studio_all_segments[si].get("codes") or [])
+                        if cid not in lst:
+                            lst.append(cid)
                         self._studio_all_segments[si]["codes"] = lst
+                    if iv_r is not None:
+                        self.mgr.save_interview_json_only(iv_r, self._studio_all_segments)
                     rc()
 
                 self._attach_code_autocomplete(code_add_e, _add_code_cb, suggest_lbl)
@@ -3265,6 +3365,27 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         )
         self.aqda_mode_badge.pack(side="right")
 
+        self._aqda_ic_var = ctk.BooleanVar(value=bool(self.mgr.data.get("intercoder_enabled", False)))
+
+        def _on_toggle_intercoder():
+            self.mgr.data["intercoder_enabled"] = bool(self._aqda_ic_var.get())
+            self.mgr.save()
+            ws = getattr(self, "_aqda_inductive_ws", None)
+            if ws is not None and ws.winfo_exists():
+                if not self._aqda_ic_var.get() and ws._active_subtab == "intercoder":
+                    ws._active_subtab = "workshop"
+                ws._build_ui()
+                ws._switch_subtab(ws._active_subtab)
+
+        self.aqda_intercoder_chk = ctk.CTkCheckBox(
+            hdr_row,
+            text=self.L("🤝 Kodlayıcı Uyumu", "🤝 Intercoder Agreement", "🤝 Codierer-Übereinstimmung"),
+            variable=self._aqda_ic_var,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="#92400E",
+            command=_on_toggle_intercoder,
+        )
+
         # Defined Main Themes Framework row (used in Descriptive mode for out-of-framework & unused checks)
         self.aqda_fw_row = ctk.CTkFrame(top_bar, fg_color="#F8FAFC", corner_radius=8)
         ctk.CTkLabel(
@@ -3341,6 +3462,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         self._aqda_btns = []
 
         if mode == "descriptive":
+            if hasattr(self, "aqda_intercoder_chk"):
+                self.aqda_intercoder_chk.pack_forget()
             self.aqda_fw_row.pack(fill="x", padx=12, pady=(2, 4))
             self.aqda_btn_row.pack(fill="x", padx=12, pady=(2, 10))
             self.aqda_status.pack(anchor="w", padx=12, pady=(2, 4), before=self.aqda_stage)
@@ -3405,6 +3528,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             self.aqda_fw_row.pack_forget()
             self.aqda_btn_row.pack_forget()
             self.aqda_status.pack_forget()
+            self._aqda_ic_var.set(bool(self.mgr.data.get("intercoder_enabled", False)))
+            self.aqda_intercoder_chk.pack(side="right", padx=(0, 10))
             self.aqda_mode_badge.configure(
                 text=self.L("📊 Mod: İçeriksel Analiz (Tümevarım)", "📊 Mode: Content Analysis (Inductive)", "📊 Modus: Inhaltsanalyse (Induktiv)"),
                 fg_color="#F3E8FF",
@@ -3415,6 +3540,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             focus_cid = getattr(self, "_workshop_focus_code_id", None)
             self._workshop_focus_code_id = None
             ws = InductiveAQDAWorkspace(self.aqda_rich_frame, self, focus_code_id=focus_cid)
+            self._aqda_inductive_ws = ws
             ws.pack(fill="both", expand=True)
 
     @staticmethod

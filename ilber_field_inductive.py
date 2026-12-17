@@ -6,17 +6,17 @@ import os
 import re
 import threading
 import zipfile
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 import xml.etree.ElementTree as ET
 
 import customtkinter as ctk
 
 
 def _fmt_hms(sec: float) -> str:
-    sec = max(0, int(round(float(sec or 0))))
-    h = sec // 3600
-    m = (sec % 3600) // 60
-    s = sec % 60
+    seconds = max(0.0, float(sec or 0.0))
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
@@ -32,7 +32,29 @@ class InductiveEngine:
         ind.setdefault("ignored_spelling", [])
         ind.setdefault("rejected_suggestions", [])
         ind.setdefault("applied_suggestions", [])
+        ind.setdefault("code_aliases", {})
+        ic = ind.setdefault("intercoder", {})
+        ic.setdefault("coder2_by_iv", {})
+        ic.setdefault("unknown_names", [])
+        ic.setdefault("first_calc", None)
+        ic.setdefault("latest_calc", None)
         return ind
+
+    def prune_unused_codes(self) -> int:
+        """Remove orphan codes with 0 segment usages, no category, and no codebook definition."""
+        ind = self.ensure_schema()
+        counts = self.mgr.get_inductive_code_usage_counts()
+        to_del = [
+            cid for cid, cobj in ind["codes"].items()
+            if counts.get(cid, 0) == 0
+            and not cobj.get("category_id")
+            and not str(cobj.get("definition", "")).strip()
+        ]
+        if to_del:
+            for cid in to_del:
+                ind["codes"].pop(cid, None)
+            self.mgr.save()
+        return len(to_del)
 
     def push_undo(self, label: str = ""):
         ind = self.ensure_schema()
@@ -108,6 +130,9 @@ class InductiveEngine:
         ind = self.ensure_schema()
         self.push_undo(f"rename:{level}:{item_id}")
         if level == "code" and item_id in ind["codes"]:
+            old_low = self.mgr._tr_lower(ind["codes"][item_id].get("name", ""))
+            if old_low:
+                ind.setdefault("code_aliases", {})[old_low] = item_id
             ind["codes"][item_id]["name"] = clean
         elif level == "category" and item_id in ind["categories"]:
             ind["categories"][item_id]["name"] = clean
@@ -322,10 +347,13 @@ class InductiveEngine:
             if reason:
                 suspicious_codes.append((cid, cname, reason))
 
-        # 4. Eksik alanlar (kategorisi/teması olmayan kodlar, kodu olmayan Quote satırları -> bilgi)
+        # 4. Eksik alanlar (kategorisi/teması olmayan kodlar, kodu olmayan Quote satırları, kullanılmayan kodlar -> bilgi)
         uncategorized_codes = []
         unthemed_codes = []
+        unused_codes = []
         for cid, cobj in ind["codes"].items():
+            if len(coll["occ_by_code"].get(cid, [])) == 0:
+                unused_codes.append((cid, cobj.get("name", "")))
             cat_id = cobj.get("category_id")
             if not cat_id or cat_id not in ind["categories"]:
                 uncategorized_codes.append((cid, cobj.get("name", "")))
@@ -359,6 +387,7 @@ class InductiveEngine:
             "suspicious_codes": suspicious_codes,
             "uncategorized_codes": uncategorized_codes,
             "unthemed_codes": unthemed_codes,
+            "unused_codes": unused_codes,
             "untagged_quotes": coll["untagged_quotes"],
             "codebook_missing": codebook_missing,
             "single_p_codes": single_p_codes,
@@ -418,11 +447,30 @@ class InductiveEngine:
                 "warn": cid in warn_codes,
             }
 
+        def _dedup_occs(occs_list: list) -> list:
+            """Deduplicate occurrences by underlying segment so Category/Theme levels count each line once."""
+            seen_segs = set()
+            unique = []
+            # Sort first so earliest / longest merged occurrence wins
+            ordered = sorted(
+                occs_list,
+                key=lambda o: (o.get("iv_id", ""), float(o.get("start", 0.0)), int(o.get("seg_idx", 0)), -len(o.get("seg_ids") or [])),
+            )
+            for o in ordered:
+                iv_id = o.get("iv_id", "")
+                sids = o.get("seg_ids") or [o.get("seg_id") or f"{iv_id}_{o.get('seg_idx')}"]
+                keys = [(iv_id, sid) for sid in sids]
+                if any(k in seen_segs for k in keys):
+                    continue
+                seen_segs.update(keys)
+                unique.append(o)
+            return unique
+
         def _cat_node(kobj):
             kid = kobj["id"]
             c_nodes = [_code_node(c) for c in codes_by_cat.get(kid, [])]
             c_nodes.sort(key=lambda x: (-x["participants"], -x["blocks"], x["name"].lower()))
-            all_occs = [o for cn in c_nodes for o in cn["occs"]]
+            all_occs = _dedup_occs([o for cn in c_nodes for o in cn["occs"]])
             pset = set().union(*(cn["p_set"] for cn in c_nodes)) if c_nodes else set()
             return {
                 "id": kid,
@@ -438,7 +486,7 @@ class InductiveEngine:
         for tid, tobj in ind["themes"].items():
             k_nodes = [_cat_node(k) for k in cats_by_theme.get(tid, [])]
             k_nodes.sort(key=lambda x: (-x["participants"], -x["blocks"], x["name"].lower()))
-            all_occs = [o for kn in k_nodes for o in kn["occs"]]
+            all_occs = _dedup_occs([o for kn in k_nodes for o in kn["occs"]])
             pset = set().union(*(kn["p_set"] for kn in k_nodes)) if k_nodes else set()
             themes_out.append({
                 "id": tid,
@@ -466,6 +514,422 @@ class InductiveEngine:
             "coll": coll,
         }
 
+    # ---- Frequency Table (Frekans Tablosu) Data Builder ----
+    def build_frequency_data(self, f_mode: str = "participants", include_ungrouped: bool = False, split_field: str = "", ungrouped_label: str = "Gruplanmamış", unspecified_label: str = "(Belirtilmemiş)") -> dict:
+        """
+        Build frequency table data using the exact same deduplicated occurrences as Theme Hierarchy & Matrix.
+        - f_mode: 'participants' (unique participants) or 'blocks' (deduplicated blocks).
+        - Sorting at every level: f descending, then alphabetical.
+        - Category/Theme f is never the sum of child codes; it is computed from deduplicated occurrences.
+        """
+        tree = self.build_hierarchy_tree()
+        coll = tree["coll"]
+        coded_n = len(coll["coded_files"])
+
+        # Total unique coded participant blocks across the dataset (consistent with Matrix)
+        all_coded_seg_keys = set()
+        for occ_list in coll["occ_by_code"].values():
+            for o in occ_list:
+                if o.get("role") != "interviewer":
+                    iv_id = o.get("iv_id", "")
+                    for sid in (o.get("seg_ids") or [o.get("seg_id") or f"{iv_id}_{o.get('seg_idx')}"]):
+                        all_coded_seg_keys.add((iv_id, sid))
+        total_blocks = len(all_coded_seg_keys)
+        denom = coded_n if f_mode == "participants" else total_blocks
+
+        def _nat_key(p: str):
+            return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", str(p or ""))]
+
+        def _sort_key(node: dict):
+            val = node["participants"] if f_mode == "participants" else node["blocks"]
+            return (-val, str(node.get("name", "")).lower())
+
+        # Profile split values
+        participants_meta = self.mgr.data.get("participants", {}) or {}
+        split_vals = []
+        if split_field:
+            vals_seen = set()
+            has_unspec = False
+            for pcode in coll["coded_participants"]:
+                prec = participants_meta.get(pcode) or {}
+                pv = str((prec.get("fields") or {}).get(split_field, prec.get(split_field, "")) or "").strip()
+                if pv:
+                    vals_seen.add(pv)
+                else:
+                    has_unspec = True
+            split_vals = sorted(vals_seen, key=lambda x: x.lower())
+            if has_unspec:
+                split_vals.append(unspecified_label)
+
+        def _p_split_val(pcode: str) -> str:
+            prec = participants_meta.get(pcode) or {}
+            pv = str((prec.get("fields") or {}).get(split_field, prec.get(split_field, "")) or "").strip()
+            return pv if pv else unspecified_label
+
+        def _calc_metrics(occs: list) -> dict:
+            if f_mode == "participants":
+                f_val = len({o["participant"] for o in occs})
+            else:
+                f_val = len(occs)
+            pct = round((f_val / denom) * 100.0, 1) if denom > 0 else 0.0
+            pcs = sorted({o["participant"] for o in occs}, key=_nat_key)
+            split_counts = {}
+            split_pcs = {}
+            if split_field:
+                for pv in split_vals:
+                    pv_occs = [o for o in occs if _p_split_val(o["participant"]) == pv]
+                    split_counts[pv] = len({o["participant"] for o in pv_occs}) if f_mode == "participants" else len(pv_occs)
+                    pv_p = sorted({o["participant"] for o in pv_occs}, key=_nat_key)
+                    if pv_p:
+                        split_pcs[pv] = pv_p
+                p_str = " | ".join(f"{pv}: {', '.join(plist)}" for pv, plist in split_pcs.items())
+            else:
+                p_str = ", ".join(pcs)
+            return {
+                "f": f_val,
+                "pct": pct,
+                "participants": pcs,
+                "participants_str": p_str,
+                "split_counts": split_counts,
+                "occs": occs,
+            }
+
+        themes_sorted = sorted(tree["themes"], key=_sort_key)
+        theme_tables = []
+        for tn in themes_sorted:
+            t_met = _calc_metrics(tn["occs"])
+            if t_met["f"] <= 0:
+                continue
+            t_rows = []
+            # Theme summary row (with its own f, %, participants)
+            t_rows.append({
+                "row_type": "theme",
+                "theme": tn["name"],
+                "theme_disp": tn["name"],
+                "category": "",
+                "category_disp": "",
+                "code": "",
+                "code_id": "",
+                **t_met,
+            })
+            cats_sorted = sorted(tn["categories"], key=_sort_key)
+            for kn in cats_sorted:
+                k_met = _calc_metrics(kn["occs"])
+                if k_met["f"] <= 0:
+                    continue
+                codes_sorted = [cn for cn in sorted(kn["codes"], key=_sort_key) if len(cn["occs"]) > 0]
+                if not codes_sorted:
+                    continue
+                # Category summary row (with its own f, %, participants)
+                t_rows.append({
+                    "row_type": "category",
+                    "theme": tn["name"],
+                    "theme_disp": "",
+                    "category": kn["name"],
+                    "category_disp": kn["name"],
+                    "code": "",
+                    "code_id": "",
+                    **k_met,
+                })
+                for cn in codes_sorted:
+                    c_met = _calc_metrics(cn["occs"])
+                    if c_met["f"] <= 0:
+                        continue
+                    t_rows.append({
+                        "row_type": "code",
+                        "theme": tn["name"],
+                        "theme_disp": "",
+                        "category": kn["name"],
+                        "category_disp": "",
+                        "code": cn["name"],
+                        "code_id": cn["id"],
+                        "theme_f": t_met["f"],
+                        "cat_f": k_met["f"],
+                        **c_met,
+                    })
+            if len(t_rows) > 1:
+                theme_tables.append({
+                    "theme_id": tn["id"],
+                    "theme_name": tn["name"],
+                    "theme_metrics": t_met,
+                    "rows": t_rows,
+                })
+
+        ungrouped_codes = [cn for cn in sorted(tree["ungrouped_codes"], key=_sort_key) if len(cn["occs"]) > 0]
+        ungrouped_count = len(ungrouped_codes)
+        if include_ungrouped and ungrouped_codes:
+            u_rows = []
+            first_u = True
+            for cn in ungrouped_codes:
+                c_met = _calc_metrics(cn["occs"])
+                u_rows.append({
+                    "row_type": "code",
+                    "theme": ungrouped_label,
+                    "theme_disp": ungrouped_label if first_u else "",
+                    "category": "-",
+                    "category_disp": "-" if first_u else "",
+                    "code": cn["name"],
+                    "code_id": cn["id"],
+                    **c_met,
+                })
+                first_u = False
+            theme_tables.append({
+                "theme_id": "_ungrouped",
+                "theme_name": ungrouped_label,
+                "theme_metrics": None,
+                "rows": u_rows,
+            })
+
+        au = self.run_consistency_audit()
+        audit_warn_count = len(au["spelling_variants"]) + len(au["cross_level_same"])
+
+        return {
+            "f_mode": f_mode,
+            "coded_n": coded_n,
+            "total_blocks": total_blocks,
+            "denom": denom,
+            "split_field": split_field,
+            "split_vals": split_vals,
+            "theme_tables": theme_tables,
+            "ungrouped_count": ungrouped_count,
+            "include_ungrouped": include_ungrouped,
+            "audit_warn_count": audit_warn_count,
+        }
+
+    # ---- Intercoder Agreement (Kodlayıcı Uyumu) Helpers ----
+    def resolve_code_name(self, raw_name: str):
+        """Normalize (whitespace + Turkish I/ı case-fold) and resolve via current codes or aliases."""
+        norm = re.sub(r"\s+", " ", self.mgr._tr_lower(raw_name)).strip()
+        if not norm:
+            return None
+        ind = self.ensure_schema()
+        for cid, cobj in ind["codes"].items():
+            c_norm = re.sub(r"\s+", " ", self.mgr._tr_lower(cobj.get("name", ""))).strip()
+            if c_norm == norm:
+                return cid
+        aliases = ind.get("code_aliases") or {}
+        if norm in aliases and aliases[norm] in ind["codes"]:
+            return aliases[norm]
+        return None
+
+    def export_intercoder_excel(self, iv_ids: list, out_path: str) -> str:
+        import openpyxl
+        from openpyxl.worksheet.datavalidation import DataValidation
+
+        ind = self.ensure_schema()
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "Kodlama"
+        ws1.append(["Satır no", "Zaman", "Konuşmacı", "Metin", "Kod"])
+
+        multi = len(iv_ids) > 1
+        iv_map = {iv["id"]: iv for iv in self.mgr.data.get("interviews", [])}
+        for iv_id in iv_ids:
+            iv = iv_map.get(iv_id)
+            if not iv:
+                continue
+            iv_codes = [c for c in iv.get("participant_codes", []) if c] or [iv_id]
+            primary_p = iv_codes[0]
+            segs = self.mgr.load_interview_transcript(iv)
+            for s_idx, s in enumerate(segs):
+                spk = str(s.get("speaker", "") or primary_p).strip()
+                if self.mgr.get_speaker_role(iv, spk) == "interviewer":
+                    continue
+                row_no = f"{iv_id}:{s_idx + 1}" if multi else (s_idx + 1)
+                ts = _fmt_hms(float(s.get("start") or 0.0))
+                txt = str(s.get("text", "")).strip()
+                # Participant code only (no real names, no profile fields)
+                ws1.append([row_no, ts, primary_p, txt, ""])
+
+        ws2 = wb.create_sheet("Kod Kitabı")
+        ws2.append(["Kod", "Tanım", "Dahil Etme", "Hariç Tutma", "Örnek Alıntı"])
+        coll = self.collect_occurrences()
+        sorted_codes = sorted(ind["codes"].values(), key=lambda c: c.get("name", "").lower())
+        for cobj in sorted_codes:
+            cid = cobj["id"]
+            occs = [o for o in coll["occ_by_code"].get(cid, []) if o.get("role") != "interviewer"]
+            ex_set = set(cobj.get("example_quote_ids") or [])
+            ex_texts = [f"[{o['participant']} · {o['ts']}] {o['text']}" for o in occs if o["seg_id"] in ex_set]
+            ws2.append([
+                cobj.get("name", ""),
+                cobj.get("definition", ""),
+                cobj.get("inclusion", ""),
+                cobj.get("exclusion", ""),
+                "\n".join(ex_texts),
+            ])
+
+        if sorted_codes and ws1.max_row >= 2:
+            dv = DataValidation(
+                type="list",
+                formula1=f"='Kod Kitabı'!$A$2:$A${len(sorted_codes) + 1}",
+                allow_blank=True,
+                errorStyle="warning",
+            )
+            ws1.add_data_validation(dv)
+            dv.add(f"E2:E{ws1.max_row}")
+
+        wb.save(out_path)
+        return out_path
+
+    def import_intercoder_excel(self, xlsx_path: str, default_iv_id: str = "") -> dict:
+        import openpyxl
+
+        ind = self.ensure_schema()
+        wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+        ws = wb["Kodlama"] if "Kodlama" in wb.sheetnames else wb.active
+
+        coder2_by_iv = {}
+        unknown_names = []
+        unknown_seen = set()
+        matched_rows = 0
+
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if not row:
+                continue
+            row_no = row[0] if len(row) > 0 else None
+            kod_cell = row[4] if len(row) > 4 else ""
+            if row_no is None:
+                continue
+            raw_no = str(row_no).strip()
+            if ":" in raw_no:
+                iv_id, idx_s = raw_no.split(":", 1)
+                iv_id = iv_id.strip()
+            else:
+                iv_id = default_iv_id
+                idx_s = raw_no
+            try:
+                seg_idx = int(float(idx_s)) - 1
+            except Exception:
+                continue
+            if not iv_id or seg_idx < 0:
+                continue
+
+            matched_rows += 1
+            raw_codes = [x.strip() for x in str(kod_cell or "").split(",") if x.strip()]
+            resolved_cids = []
+            for rc in raw_codes:
+                cid = self.resolve_code_name(rc)
+                if cid:
+                    if cid not in resolved_cids:
+                        resolved_cids.append(cid)
+                else:
+                    norm_u = self.mgr._tr_lower(rc)
+                    if norm_u not in unknown_seen:
+                        unknown_seen.add(norm_u)
+                        unknown_names.append(rc)
+                    resolved_cids.append(f"__RAW__:{rc}")
+            if resolved_cids:
+                coder2_by_iv.setdefault(iv_id, {})[str(seg_idx)] = resolved_cids
+
+        ic = ind["intercoder"]
+        ic["coder2_by_iv"] = coder2_by_iv
+        ic["unknown_names"] = unknown_names
+        self.mgr.save()
+        return self.compute_intercoder_agreement()
+
+    def compute_intercoder_agreement(self) -> dict:
+        ind = self.ensure_schema()
+        ic = ind["intercoder"]
+        coder2_by_iv = ic.get("coder2_by_iv") or {}
+        codes = ind["codes"]
+
+        agree = 0
+        disagree = 0
+        per_code = {}  # cid -> {"name", "both", "c1_only", "c2_only"}
+        disagree_rows = []
+
+        def _ensure_pc(key_id, disp_name):
+            if key_id not in per_code:
+                per_code[key_id] = {"name": disp_name, "both": 0, "c1_only": 0, "c2_only": 0}
+
+        def _label_set(c_set):
+            out = []
+            for c in sorted(c_set):
+                if c in codes:
+                    out.append(codes[c]["name"])
+                elif str(c).startswith("__RAW__:"):
+                    out.append(str(c)[8:])
+            return ", ".join(out) or "-"
+
+        for iv in self.mgr.data.get("interviews", []):
+            iv_id = iv["id"]
+            c2_map = coder2_by_iv.get(iv_id, {})
+            segs = self.mgr.load_interview_transcript(iv)
+            for s_idx, s in enumerate(segs):
+                c1_set = {c for c in (s.get("codes") or []) if c in codes}
+                raw_c2 = c2_map.get(str(s_idx), [])
+                c2_set = set()
+                for item in raw_c2:
+                    if item in codes:
+                        c2_set.add(item)
+                    elif str(item).startswith("__RAW__:"):
+                        # Re-resolve in case Codebook was updated
+                        r_cid = self.resolve_code_name(str(item)[8:])
+                        c2_set.add(r_cid if r_cid else item)
+                    else:
+                        r_cid = self.resolve_code_name(str(item))
+                        if r_cid:
+                            c2_set.add(r_cid)
+
+                if not c1_set and not c2_set:
+                    continue
+
+                if c1_set == c2_set:
+                    agree += 1
+                else:
+                    disagree += 1
+                    disagree_rows.append({
+                        "iv_id": iv_id,
+                        "seg_idx": s_idx,
+                        "ts": _fmt_hms(float(s.get("start") or 0.0)),
+                        "text": str(s.get("text", "")).strip(),
+                        "c1_label": _label_set(c1_set),
+                        "c2_label": _label_set(c2_set),
+                    })
+
+                for cid in (c1_set | c2_set):
+                    nm = codes[cid]["name"] if cid in codes else str(cid).replace("__RAW__:", "")
+                    _ensure_pc(cid, nm)
+                    if cid in c1_set and cid in c2_set:
+                        per_code[cid]["both"] += 1
+                    elif cid in c1_set:
+                        per_code[cid]["c1_only"] += 1
+                    else:
+                        per_code[cid]["c2_only"] += 1
+
+        total = agree + disagree
+        pct = round((agree / total) * 100.0, 1) if total > 0 else 0.0
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        per_code_rows = []
+        for cid, st in sorted(per_code.items(), key=lambda kv: kv[1]["name"].lower()):
+            ctot = st["both"] + st["c1_only"] + st["c2_only"]
+            cpct = round((st["both"] / ctot) * 100.0, 1) if ctot > 0 else 0.0
+            per_code_rows.append({
+                "name": st["name"],
+                "both": st["both"],
+                "c1_only": st["c1_only"],
+                "c2_only": st["c2_only"],
+                "pct": cpct,
+            })
+
+        res = {
+            "date": now_str,
+            "total": total,
+            "agree": agree,
+            "disagree": disagree,
+            "pct": pct,
+            "per_code": per_code_rows,
+            "disagree_rows": disagree_rows,
+            "unknown_names": list(ic.get("unknown_names") or []),
+        }
+        if total > 0 and not ic.get("first_calc"):
+            ic["first_calc"] = {"date": now_str, "total": total, "agree": agree, "disagree": disagree, "pct": pct}
+        ic["latest_calc"] = {"date": now_str, "total": total, "agree": agree, "disagree": disagree, "pct": pct}
+        self.mgr.save()
+        res["first_calc"] = ic.get("first_calc")
+        return res
+
 
 class InductiveAQDAWorkspace(ctk.CTkFrame):
     """6-tab Content (Inductive) Qualitative Analysis Workspace (B1-B6)."""
@@ -490,6 +954,13 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         self._matrix_level = "theme"
         self._matrix_group_field = ""
         self._matrix_heatmap = True
+        self._matrix_view = "matrix"  # "matrix" or "frequency"
+        self._freq_f_mode = "participants"  # "participants" or "blocks"
+        self._freq_layout = "per_theme"  # "per_theme" or "single"
+        self._freq_include_ungrouped = False
+        self._freq_split_field = ""
+        self._freq_cols = {"theme": True, "category": True, "code": True, "f": True, "pct": True, "participants": True}
+        self._findings_freq_tables = True
 
         self._build_ui()
         if focus_code_id:
@@ -498,22 +969,36 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             self._switch_subtab("workshop")
 
     def _build_ui(self):
-        # Top sub-tab bar (6 tabs in exact flow order) + Exports
+        # Top sub-tab bar (6 or 7 tabs depending on intercoder_enabled) + Exports
+        for w in self.winfo_children():
+            w.destroy()
         nav = ctk.CTkFrame(self, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#E2E8F0")
         nav.pack(fill="x", padx=4, pady=(0, 6))
 
         tabs_row = ctk.CTkFrame(nav, fg_color="transparent")
         tabs_row.pack(fill="x", padx=8, pady=(6, 2))
 
+        ic_on = bool(self.mgr.data.get("intercoder_enabled", False))
         self._subtab_btns = {}
-        subtabs = [
-            ("workshop", self.L("1- Kod Atölyesi", "1- Code Workshop", "1- Code-Werkstatt"), "#4F46E5"),
-            ("codebook", self.L("2- Kod Kitabı", "2- Codebook", "2- Codebuch"), "#059669"),
-            ("audit", self.L("3- Consistency Audit", "3- Consistency Audit", "3- Konsistenzprüfung"), "#D97706"),
-            ("hierarchy", self.L("4- Tema Hiyerarşisi", "4- Theme Hierarchy", "4- Themen-Hierarchie"), "#7C3AED"),
-            ("matrix", self.L("5- Matris", "5- Matrix", "5- Matrix"), "#0F766E"),
-            ("findings", self.L("6- Bulgular İskeleti", "6- Findings Skeleton", "6- Ergebnisstruktur"), "#2563EB"),
-        ]
+        if ic_on:
+            subtabs = [
+                ("workshop", self.L("1- Kod Atölyesi", "1- Code Workshop", "1- Code-Werkstatt"), "#4F46E5"),
+                ("codebook", self.L("2- Kod Kitabı", "2- Codebook", "2- Codebuch"), "#059669"),
+                ("audit", self.L("3- Consistency Audit", "3- Consistency Audit", "3- Konsistenzprüfung"), "#D97706"),
+                ("intercoder", self.L("4- Kodlayıcı Uyumu", "4- Intercoder Agreement", "4- Codierer-Übereinstimmung"), "#B45309"),
+                ("hierarchy", self.L("5- Tema Hiyerarşisi", "5- Theme Hierarchy", "5- Themen-Hierarchie"), "#7C3AED"),
+                ("matrix", self.L("6- Matris", "6- Matrix", "6- Matrix"), "#0F766E"),
+                ("findings", self.L("7- Bulgular İskeleti", "7- Findings Skeleton", "7- Ergebnisstruktur"), "#2563EB"),
+            ]
+        else:
+            subtabs = [
+                ("workshop", self.L("1- Kod Atölyesi", "1- Code Workshop", "1- Code-Werkstatt"), "#4F46E5"),
+                ("codebook", self.L("2- Kod Kitabı", "2- Codebook", "2- Codebuch"), "#059669"),
+                ("audit", self.L("3- Consistency Audit", "3- Consistency Audit", "3- Konsistenzprüfung"), "#D97706"),
+                ("hierarchy", self.L("4- Tema Hiyerarşisi", "4- Theme Hierarchy", "4- Themen-Hierarchie"), "#7C3AED"),
+                ("matrix", self.L("5- Matris", "5- Matrix", "5- Matrix"), "#0F766E"),
+                ("findings", self.L("6- Bulgular İskeleti", "6- Findings Skeleton", "6- Ergebnisstruktur"), "#2563EB"),
+            ]
         for key, lbl, col in subtabs:
             b = ctk.CTkButton(
                 tabs_row, text=lbl, height=32, fg_color=col, font=ctk.CTkFont(size=11, weight="bold"),
@@ -522,7 +1007,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             b.pack(side="left", padx=2)
             self._subtab_btns[key] = (b, col)
 
-        # Status + Export buttons row (never clips Word/Excel/REFI-QDA)
+        # Status + Export buttons row
         exp_row = ctk.CTkFrame(nav, fg_color="transparent")
         exp_row.pack(fill="x", padx=8, pady=(2, 6))
 
@@ -547,6 +1032,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
     def _switch_subtab(self, key: str):
         self._active_subtab = key
+        self.engine.prune_unused_codes()
         for k, (btn, col) in self._subtab_btns.items():
             btn.configure(fg_color=col if k == key else "#64748B")
         for w in self.stage.winfo_children():
@@ -557,6 +1043,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             self._render_codebook()
         elif key == "audit":
             self._render_audit()
+        elif key == "intercoder":
+            self._render_intercoder()
         elif key == "hierarchy":
             self._render_hierarchy()
         elif key == "matrix":
@@ -566,7 +1054,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
     def _go_to_studio_line(self, iv_id: str, seg_idx: int):
         self.panel._active_iv_id = iv_id
-        self.panel._select_tab("studio")
+        self.panel._switch_tab("studio")
         if hasattr(self.panel, "st_iv_var"):
             self.panel.st_iv_var.set(iv_id)
             self.panel._load_studio_blocks()
@@ -627,24 +1115,71 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             key=lambda c: (-len(coll["occ_by_code"].get(c["id"], [])), c.get("name", "").lower()),
         )
 
-        drop_targets = []  # [(widget, kind, target_id)]
+        drop_targets = []  # [(widget, kind, target_id, orig_bg, orig_bd)]
 
-        def _start_drag(ev, cid):
-            self._drag_payload = ("code", cid)
+        def _clear_drag_ghost():
+            if self._drag_ghost is not None:
+                try:
+                    self._drag_ghost.destroy()
+                except Exception:
+                    pass
+                self._drag_ghost = None
 
-        def _end_drag(ev):
+        def _start_drag(ev, cid, cname):
+            _clear_drag_ghost()
+            self._drag_payload = ("code", cid, cname)
+            try:
+                g = ctk.CTkToplevel(self)
+                g.wm_overrideredirect(True)
+                g.attributes("-topmost", True)
+                g.wm_geometry(f"+{ev.x_root + 12}+{ev.y_root + 10}")
+                ctk.CTkLabel(
+                    g, text=f"🏷️ {cname}", fg_color="#1E3A8A", text_color="#FFFFFF",
+                    corner_radius=6, padx=8, pady=4, font=ctk.CTkFont(size=11, weight="bold"),
+                ).pack()
+                self._drag_ghost = g
+            except Exception:
+                self._drag_ghost = None
+
+        def _motion_drag(ev):
             if not self._drag_payload:
                 return
-            kind, item_id = self._drag_payload
+            if self._drag_ghost is not None:
+                try:
+                    self._drag_ghost.wm_geometry(f"+{ev.x_root + 12}+{ev.y_root + 10}")
+                except Exception:
+                    pass
+            rx, ry = ev.x_root, ev.y_root
+            for w, _, _, obg, obd in drop_targets:
+                try:
+                    wx, wy = w.winfo_rootx(), w.winfo_rooty()
+                    ww, wh = w.winfo_width(), w.winfo_height()
+                    if wx <= rx <= wx + ww and wy <= ry <= wy + wh:
+                        w.configure(fg_color="#EFF6FF", border_color="#3B82F6")
+                    else:
+                        w.configure(fg_color=obg, border_color=obd)
+                except Exception:
+                    pass
+
+        def _end_drag(ev):
+            _clear_drag_ghost()
+            if not self._drag_payload:
+                return
+            kind, item_id, _ = self._drag_payload
             self._drag_payload = None
             rx, ry = ev.x_root, ev.y_root
-            for w, t_kind, t_id in drop_targets:
+            for w, t_kind, t_id, obg, obd in drop_targets:
                 try:
+                    w.configure(fg_color=obg, border_color=obd)
                     wx, wy = w.winfo_rootx(), w.winfo_rooty()
                     ww, wh = w.winfo_width(), w.winfo_height()
                     if wx <= rx <= wx + ww and wy <= ry <= wy + wh:
                         if kind == "code" and t_kind == "category":
                             self.engine.assign_code_to_category(item_id, t_id)
+                            self._render_workshop_refresh()
+                            return
+                        if kind == "code" and t_kind == "ungrouped":
+                            self.engine.assign_code_to_category(item_id, None)
                             self._render_workshop_refresh()
                             return
                 except Exception:
@@ -667,16 +1202,20 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     self._selected_code_ids.discard(c_id)
 
             ctk.CTkCheckBox(row, text="", variable=v, width=22, command=_tog_c).pack(side="left", padx=(4, 2), pady=4)
-            lbl_txt = f"{cobj['name']}  ({len(occs)} · {p_cnt}K)"
+            cname_disp = cobj["name"] if len(cobj["name"]) <= 22 else cobj["name"][:21] + "…"
+            lbl_txt = f"{cname_disp} ({len(occs)}·{p_cnt}K)"
             lbl = ctk.CTkLabel(row, text=lbl_txt, font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", anchor="w", cursor="hand2")
             lbl.pack(side="left", fill="x", expand=True, padx=2)
-            lbl.bind("<ButtonPress-1>", lambda ev, c=cid: _start_drag(ev, c))
+            lbl.bind("<ButtonPress-1>", lambda ev, c=cid, nm=cobj["name"]: _start_drag(ev, c, nm))
+            lbl.bind("<B1-Motion>", _motion_drag)
             lbl.bind("<ButtonRelease-1>", _end_drag)
 
             cat_lbl = self.mgr.get_code_category_theme_label(cid) or self.L("Gruplanmamış", "Ungrouped", "Ungruppiert")
-            ctk.CTkLabel(row, text=cat_lbl, font=ctk.CTkFont(size=10), text_color="#64748B").pack(side="right", padx=6)
+            if len(cat_lbl) > 20:
+                cat_lbl = cat_lbl[:19] + "…"
+            ctk.CTkLabel(row, text=cat_lbl, width=122, anchor="w", font=ctk.CTkFont(size=9), text_color="#64748B").pack(side="right", padx=(2, 4))
 
-        # Merge + Assign controls
+        # Merge + Assign controls (NO internal IDs shown in dropdowns)
         act_fr = ctk.CTkFrame(left_col, fg_color="#EEF2FF", corner_radius=8)
         act_fr.pack(fill="x", padx=8, pady=(0, 6))
 
@@ -703,7 +1242,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         ctk.CTkButton(act_fr, text=self.L("🔀 Seçili Kodları Birleştir", "🔀 Merge Selected Codes", "🔀 Ausgewählte zusammenführen"), height=28, fg_color="#4F46E5", font=ctk.CTkFont(size=11, weight="bold"), command=_merge_selected).pack(fill="x", padx=8, pady=(6, 4))
 
-        cat_choices = [f"{k['id']}: {k['name']}" for k in ind["categories"].values()] or [self.L("(Önce kategori oluşturun)", "(Create category first)", "(Kategorie erstellen)")]
+        cat_name_to_id = {k["name"]: k["id"] for k in ind["categories"].values()}
+        cat_choices = list(cat_name_to_id.keys()) or [self.L("(Önce kategori oluşturun)", "(Create category first)", "(Kategorie erstellen)")]
         cat_assign_var = ctk.StringVar(value=cat_choices[0])
         assign_row = ctk.CTkFrame(act_fr, fg_color="transparent")
         assign_row.pack(fill="x", padx=8, pady=(0, 6))
@@ -711,10 +1251,9 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         def _assign_selected_to_cat():
             sel = [cid for cid in self._selected_code_ids if cid in ind["codes"]]
-            val = cat_assign_var.get()
-            if not sel or ":" not in val:
+            kid = cat_name_to_id.get(cat_assign_var.get())
+            if not sel or not kid:
                 return
-            kid = val.split(":", 1)[0].strip()
             for cid in sel:
                 self.engine.assign_code_to_category(cid, kid)
             self._selected_code_ids.clear()
@@ -722,10 +1261,11 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         ctk.CTkButton(assign_row, text=self.L("Kategoriye Ata", "Assign", "Zuweisen"), width=95, height=26, fg_color="#0F766E", font=ctk.CTkFont(size=11, weight="bold"), command=_assign_selected_to_cat).pack(side="right")
 
-        # Ungrouped codes box
+        # Ungrouped codes box (also acts as drop target to unassign)
         ung_codes = [c for c in codes_sorted if not c.get("category_id") or c.get("category_id") not in ind["categories"]]
         ung_fr = ctk.CTkFrame(left_col, fg_color="#FFFBEB", corner_radius=8, border_width=1, border_color="#FDE68A")
         ung_fr.pack(fill="x", padx=8, pady=(0, 8))
+        drop_targets.append((ung_fr, "ungrouped", None, "#FFFBEB", "#FDE68A"))
         ctk.CTkLabel(ung_fr, text=self.L(f"📦 Gruplanmamış Kodlar ({len(ung_codes)})", f"📦 Ungrouped Codes ({len(ung_codes)})", f"📦 Ungruppierte Codes ({len(ung_codes)})"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#92400E").pack(anchor="w", padx=8, pady=(5, 2))
         ung_txt = ", ".join(c["name"] for c in ung_codes[:15]) or self.L("✓ Tüm kodlar kategorilere atandı.", "✓ All codes are categorized.", "✓ Alle Codes kategorisiert.")
         ctk.CTkLabel(ung_fr, text=ung_txt, font=ctk.CTkFont(size=10), text_color="#78350F", wraplength=330, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
@@ -748,7 +1288,9 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         new_cat_e = ctk.CTkEntry(add_bar, width=150, height=28, placeholder_text=self.L("Yeni Kategori adı...", "New Category name...", "Neue Kategorie..."), fg_color="#FFFFFF")
         new_cat_e.pack(side="left", padx=(0, 4), pady=6)
-        th_opts = [self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")] + [f"{t['id']}: {t['name']}" for t in ind["themes"].values()]
+        theme_name_to_id = {t["name"]: t["id"] for t in ind["themes"].values()}
+        no_th_lbl = self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")
+        th_opts = [no_th_lbl] + list(theme_name_to_id.keys())
         th_pick_var = ctk.StringVar(value=th_opts[0])
         ctk.CTkOptionMenu(add_bar, variable=th_pick_var, values=th_opts, width=125, height=28, font=ctk.CTkFont(size=11)).pack(side="left", padx=(0, 4))
 
@@ -756,8 +1298,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             nm = new_cat_e.get().strip()
             if not nm:
                 return
-            tv = th_pick_var.get()
-            tid = tv.split(":", 1)[0].strip() if ":" in tv else None
+            tid = theme_name_to_id.get(th_pick_var.get())
             self.engine.create_category(nm, theme_id=tid)
             new_cat_e.delete(0, "end")
             self._switch_subtab("workshop")
@@ -772,20 +1313,20 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             kid = kobj["id"]
             c_box = ctk.CTkFrame(parent_fr, fg_color="#F8FAFC", corner_radius=8, border_width=1, border_color="#CBD5E1")
             c_box.pack(fill="x", padx=10, pady=3)
-            drop_targets.append((c_box, "category", kid))
+            drop_targets.append((c_box, "category", kid, "#F8FAFC", "#CBD5E1"))
 
             c_hdr = ctk.CTkFrame(c_box, fg_color="transparent")
             c_hdr.pack(fill="x", padx=8, pady=(4, 2))
             ctk.CTkLabel(c_hdr, text=f"📁 {kobj['name']}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F766E").pack(side="left")
 
-            # Allow changing category's theme
-            th_vals = [self.L("(Temasız)", "(No Theme)", "(Ohne Thema)")] + [f"{t['id']}: {t['name']}" for t in ind["themes"].values()]
+            # Allow changing category's theme (no IDs shown)
+            th_vals = [no_th_lbl] + list(theme_name_to_id.keys())
             cur_tid = kobj.get("theme_id")
-            cur_t_lbl = f"{cur_tid}: {ind['themes'][cur_tid]['name']}" if cur_tid and cur_tid in ind["themes"] else th_vals[0]
+            cur_t_lbl = ind["themes"][cur_tid]["name"] if cur_tid and cur_tid in ind["themes"] else no_th_lbl
             tv = ctk.StringVar(value=cur_t_lbl)
 
             def _chg_cat_th(choice, k_id=kid):
-                new_tid = choice.split(":", 1)[0].strip() if ":" in choice else None
+                new_tid = theme_name_to_id.get(choice)
                 self.engine.assign_category_to_theme(k_id, new_tid)
                 self._switch_subtab("workshop")
 
@@ -800,7 +1341,11 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 for ac in assigned:
                     pill = ctk.CTkFrame(chips_wrap, fg_color="#E0E7FF", corner_radius=6)
                     pill.pack(side="left", padx=2, pady=2)
-                    ctk.CTkLabel(pill, text=ac["name"], font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(6, 2), pady=1)
+                    p_lbl = ctk.CTkLabel(pill, text=ac["name"], font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A", cursor="hand2")
+                    p_lbl.pack(side="left", padx=(6, 2), pady=1)
+                    p_lbl.bind("<ButtonPress-1>", lambda ev, c=ac["id"], nm=ac["name"]: _start_drag(ev, c, nm))
+                    p_lbl.bind("<B1-Motion>", _motion_drag)
+                    p_lbl.bind("<ButtonRelease-1>", _end_drag)
                     ctk.CTkButton(
                         pill, text="×", width=16, height=16, fg_color="transparent", hover_color="#C7D2FE",
                         text_color="#4338CA", font=ctk.CTkFont(size=10, weight="bold"),
@@ -1060,7 +1605,21 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 w.destroy()
             cobj = codes[cid]
             cat_th = self.mgr.get_code_category_theme_label(cid) or self.L("Gruplanmamış", "Ungrouped", "Ungruppiert")
-            ctk.CTkLabel(right, text=f"🏷️ {cobj['name']}   ({cat_th})", font=ctk.CTkFont(size=14, weight="bold"), text_color="#0F172A").pack(anchor="w", padx=14, pady=(10, 4))
+            ctk.CTkLabel(right, text=f"🏷️ {cobj['name']}   ({cat_th})", font=ctk.CTkFont(size=14, weight="bold"), text_color="#0F172A").pack(anchor="w", padx=14, pady=(10, 2))
+
+            occs = [o for o in coll["occ_by_code"].get(cid, []) if o.get("role") != "interviewer"]
+            p_codes = sorted({o["participant"] for o in occs})
+            p_codes_str = ", ".join(p_codes) if p_codes else "-"
+            ctk.CTkLabel(
+                right,
+                text=self.L(
+                    f"📊 Kullanım: {len(occs)} blok · {len(p_codes)} katılımcı ({p_codes_str})",
+                    f"📊 Usage: {len(occs)} block(s) · {len(p_codes)} participant(s) ({p_codes_str})",
+                    f"📊 Nutzung: {len(occs)} Blöcke · {len(p_codes)} Teilnehmende ({p_codes_str})",
+                ),
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color="#1E3A8A",
+            ).pack(anchor="w", padx=14, pady=(0, 4))
 
             form = ctk.CTkScrollableFrame(right, fg_color="transparent")
             form.pack(fill="both", expand=True, padx=10, pady=4)
@@ -1087,7 +1646,6 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
             # Example quotes (select up to 2 from code's own segments — NOT free text)
             ctk.CTkLabel(form, text=self.L("Örnek Alıntılar (en fazla 2 seçim — bu kodun satırlarından):", "Example Quotes (max 2 from this code's segments):", "Beispielzitate (max. 2):"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E3A8A").pack(anchor="w", pady=(4, 2))
-            occs = coll["occ_by_code"].get(cid, [])
             ex_ids = list(cobj.get("example_quote_ids") or [])
             ex_vars = []
             if not occs:
@@ -1106,8 +1664,9 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     cb.pack(anchor="w", pady=1)
                     ex_vars.append((v, sid))
 
-            # Draft suggestion box (optional AI)
-            draft_lbl = ctk.CTkLabel(form, text="", font=ctk.CTkFont(size=11), text_color="#6B21A8", fg_color="#FAF5FF", corner_radius=6, wraplength=600, justify="left")
+            def _clean_md(txt: str) -> str:
+                s = re.sub(r"[*_`#]+", "", str(txt or "")).strip()
+                return re.sub(r"\s+", " ", s)
 
             def _suggest_draft():
                 llm_fn = getattr(self.panel.app, "_run_llm", None)
@@ -1115,13 +1674,56 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     messagebox.showerror("AI", self.L("Yerel AI motoru (_run_llm) aktif değil.", "Local AI not active.", "KI nicht aktiv."))
                     return
                 if not occs:
-                    messagebox.showinfo("Bilgi", self.L("Taslak önerisi için kodun en az 1 alıntısı olmalı.", "Code needs at least 1 quote.", "Mindestens 1 Zitat erforderlich."))
+                    messagebox.showinfo(self.L("Bilgi", "Info", "Info"), self.L("Taslak önerisi için kodun en az 1 alıntısı olmalı.", "Code needs at least 1 quote.", "Mindestens 1 Zitat erforderlich."))
                     return
-                q_txt = "\n".join(f"- {o['text']}" for o in occs[:8])
-                sys_p = "Sen nitel araştırma metodolojisi uzmanısın. Verilen koda ve SADECE bu kodun kendi alıntılarına dayanarak kısa bir Tanım, Dahil Etme ve Hariç Tutma Kuralı taslağı yaz."
-                res = str(llm_fn(sys_p, f"Kod: {cobj['name']}\nAlıntılar:\n{q_txt}", max_tokens=450, temperature=0.1))
-                draft_lbl.configure(text=self.L(f"[ÖNERİ TASLAĞI — kaydedilmedi]\n{res}", f"[DRAFT SUGGESTION — not saved]\n{res}", f"[ENTWURF — nicht gespeichert]\n{res}"))
-                draft_lbl.pack(fill="x", pady=6)
+                sug_btn.configure(state="disabled", text=self.L("⏳ Hazırlanıyor...", "⏳ Drafting...", "⏳ Läuft..."))
+                q_txt = "\n".join(f"- {o['text']}" for o in occs[:10])
+                target_lang = self.L("Turkish", "English", "German")
+                sys_p = (
+                    f"You are a qualitative codebook rule assistant. Write strictly in {target_lang}.\n"
+                    "RULES:\n"
+                    "1. Use ONLY information explicitly present in the provided quotes. Do NOT invent or generalize external concepts.\n"
+                    "2. Do NOT repeat, quote, or summarize individual quotes one by one. Write coding rules.\n"
+                    "3. Return ONLY valid JSON with NO markdown or asterisks (**):\n"
+                    '{"definition": "max 2 short sentences", "inclusion": "1 sentence stating when this code is applied", "exclusion": "1 sentence stating when this code is NOT applied"}'
+                )
+
+                def _worker():
+                    err = None
+                    parsed = None
+                    try:
+                        raw = str(llm_fn(sys_p, f"Code: {cobj['name']}\nQuotes:\n{q_txt}", max_tokens=400, temperature=0.1))
+                        m = re.search(r"\{.*\}", raw, re.S)
+                        if m:
+                            obj = json.loads(m.group(0))
+                            d_v = _clean_md(obj.get("definition", ""))
+                            i_v = _clean_md(obj.get("inclusion", ""))
+                            e_v = _clean_md(obj.get("exclusion", ""))
+                            if d_v and i_v and e_v:
+                                parsed = (d_v, i_v, e_v)
+                    except Exception as ex:
+                        err = str(ex)
+
+                    def _apply_ui():
+                        if sug_btn.winfo_exists():
+                            sug_btn.configure(state="normal", text=self.L("✨ Taslak öner", "✨ Suggest Draft", "✨ Entwurf vorschlagen"))
+                        if err or not parsed:
+                            messagebox.showinfo(
+                                self.L("Taslak Üretilemedi", "Draft Unavailable", "Kein Entwurf"),
+                                self.L("Model kurallara uygun 3 alanlı JSON kural taslağı üretemedi.", "Model could not produce a compliant 3-field rule draft.", "Kein gültiger Entwurf."),
+                            )
+                            return
+                        tag = self.L("[Öneri] ", "[Draft] ", "[Entwurf] ")
+                        def_tb.delete("1.0", "end")
+                        def_tb.insert("1.0", f"{tag}{parsed[0]}")
+                        inc_e.delete(0, "end")
+                        inc_e.insert(0, f"{tag}{parsed[1]}")
+                        exc_e.delete(0, "end")
+                        exc_e.insert(0, f"{tag}{parsed[2]}")
+
+                    self.after(0, _apply_ui)
+
+                threading.Thread(target=_worker, daemon=True).start()
 
             def _save_card():
                 d_txt = def_tb.get("1.0", "end-1c").strip()
@@ -1139,7 +1741,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             bot = ctk.CTkFrame(right, fg_color="transparent")
             bot.pack(fill="x", padx=14, pady=8)
             ctk.CTkButton(bot, text=self.L("💾 Kodu Kaydet", "💾 Save Code", "💾 Speichern"), height=32, fg_color="#059669", font=ctk.CTkFont(size=12, weight="bold"), command=_save_card).pack(side="right", padx=4)
-            ctk.CTkButton(bot, text=self.L("✨ Taslak öner", "✨ Suggest Draft", "✨ Entwurf vorschlagen"), height=32, fg_color="#7C3AED", font=ctk.CTkFont(size=11, weight="bold"), command=_suggest_draft).pack(side="right", padx=4)
+            sug_btn = ctk.CTkButton(bot, text=self.L("✨ Taslak öner", "✨ Suggest Draft", "✨ Entwurf vorschlagen"), height=32, fg_color="#7C3AED", font=ctk.CTkFont(size=11, weight="bold"), command=_suggest_draft)
+            sug_btn.pack(side="right", padx=4)
 
         for cobj in codes_sorted:
             cid = cobj["id"]
@@ -1175,7 +1778,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         n1 = len(au["spelling_variants"])
         n2 = len(au["cross_level_same"])
         n3 = len(au["suspicious_codes"])
-        n4_info = len(au["uncategorized_codes"]) + len(au["unthemed_codes"]) + len(au["untagged_quotes"])
+        n4_info = len(au["uncategorized_codes"]) + len(au["unthemed_codes"]) + len(au["untagged_quotes"]) + len(au.get("unused_codes", []))
         n5 = len(au["codebook_missing"])
         n6 = len(au["single_p_codes"])
         tot = n1 + n2 + n3 + n5 + n6
@@ -1272,6 +1875,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 ctk.CTkLabel(s4, text=f"ℹ {self.L('Kategorinin teması yok', 'Category has no theme', 'Kategorie ohne Thema')}: '{nm}' ({knm})", font=ctk.CTkFont(size=11), text_color="#475569").pack(anchor="w", padx=14, pady=1)
             for uq in au["untagged_quotes"][:20]:
                 ctk.CTkLabel(s4, text=f"ℹ [{uq['participant']} · {uq['ts']}] {self.L('Kodu olmayan Quote satırı', 'Quote without code', 'Zitat ohne Code')}: \"{uq['text'][:80]}...\"", font=ctk.CTkFont(size=11), text_color="#475569").pack(anchor="w", padx=14, pady=1)
+            for cid, nm in au.get("unused_codes", [])[:30]:
+                ctk.CTkLabel(s4, text=f"ℹ {self.L('Kullanılmayan kod', 'Unused code', 'Ungenutzter Code')}: '{nm}'", font=ctk.CTkFont(size=11), text_color="#475569").pack(anchor="w", padx=14, pady=1)
 
         # 5. Kod kitabı
         s5 = _sec(self.L("5. Kod Kitabı Eksikleri", "5. Codebook Missing Items", "5. Codebuch-Lücken"), "#F0FDF4", "#BBF7D0", "#166534")
@@ -1297,6 +1902,260 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 ctk.CTkLabel(s6, text=f"⚠ '{nm}' — {self.L(f'Tek katılımcı ({pc}, {cnt} blok)', f'Single participant ({pc}, {cnt} block(s))', f'Nur {pc} ({cnt})')}", font=ctk.CTkFont(size=11), text_color="#B45309").pack(anchor="w", padx=14, pady=1)
 
         self.status_lbl.configure(text=self.L("3- Consistency Audit tamamlandı (kural tabanlı, AI'sız).", "3- Consistency Audit complete (rule-based, no AI).", "3- Konsistenzprüfung abgeschlossen."))
+
+    # =========================================================================
+    # TAB 4 (OPTIONAL): KODLAYICI UYUMU (INTERCODER AGREEMENT)
+    # =========================================================================
+    def _render_intercoder(self):
+        ind = self.engine.ensure_schema()
+        ivs = list(self.mgr.data.get("interviews", []) or [])
+
+        top = ctk.CTkFrame(self.stage, fg_color="#F8FAFC", corner_radius=8, border_width=1, border_color="#CBD5E1")
+        top.pack(fill="x", padx=8, pady=(8, 6))
+
+        ctk.CTkLabel(
+            top,
+            text=self.L(
+                "🤝 Kodlayıcı Uyumu — İkinci kodlayıcı için Excel şablonu dışa aktarın, kodlanmış dosyayı yükleyin ve satır bazlı uyumu inceleyin.",
+                "🤝 Intercoder Agreement — Export Excel template for 2nd coder, import coded sheet, and review line-level agreement.",
+                "🤝 Intercoder-Übereinstimmung — Excel-Vorlage exportieren, codierte Datei importieren und Zeilenübereinstimmung prüfen.",
+            ),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="#1E293B",
+        ).pack(anchor="w", padx=12, pady=(8, 4))
+
+        # Interview selection checkboxes (from Interviews & Queue)
+        iv_row = ctk.CTkFrame(top, fg_color="transparent")
+        iv_row.pack(fill="x", padx=12, pady=(2, 6))
+        ctk.CTkLabel(iv_row, text=self.L("Görüşmeler:", "Interviews:", "Interviews:"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#334155").pack(side="left", padx=(0, 8))
+
+        if not hasattr(self, "_ic_iv_vars"):
+            self._ic_iv_vars = {}
+        new_vars = {}
+        if not ivs:
+            ctk.CTkLabel(iv_row, text=self.L("Projede görüşme yok.", "No interviews in project.", "Keine Interviews."), font=ctk.CTkFont(size=11), text_color="#64748B").pack(side="left")
+        else:
+            for iv in ivs:
+                iv_id = iv.get("id", "")
+                pcode = iv.get("participant_code") or iv_id
+                prev = self._ic_iv_vars.get(iv_id)
+                var = prev if prev is not None else ctk.BooleanVar(value=True)
+                new_vars[iv_id] = var
+                ctk.CTkCheckBox(
+                    iv_row,
+                    text=pcode,
+                    variable=var,
+                    width=76,
+                    font=ctk.CTkFont(size=11),
+                ).pack(side="left", padx=4)
+        self._ic_iv_vars = new_vars
+
+        btn_row = ctk.CTkFrame(top, fg_color="transparent")
+        btn_row.pack(fill="x", padx=12, pady=(2, 10))
+
+        def _do_export():
+            sel_ids = [iv_id for iv_id, v in self._ic_iv_vars.items() if v.get()]
+            if not sel_ids:
+                messagebox.showwarning(
+                    self.L("Uyarı", "Warning", "Warnung"),
+                    self.L("Lütfen en az bir görüşme seçin.", "Please select at least one interview.", "Bitte mindestens ein Interview wählen."),
+                )
+                return
+            # Non-blocking warnings from Codebook & Consistency Audit
+            au = self.engine.run_consistency_audit()
+            ind_cur = self.engine.ensure_schema()
+            missing_defs = sum(1 for c in (ind_cur.get("codes") or {}).values() if not str(c.get("definition", "") or "").strip())
+            warns = []
+            if missing_defs > 0:
+                warns.append(self.L(
+                    f"• {missing_defs} kodun tanımı eksik; ikinci kodlayıcı bu kodları yorumlamakta zorlanabilir.",
+                    f"• {missing_defs} code(s) lack definitions; the 2nd coder may have difficulty interpreting them.",
+                    f"• {missing_defs} Code(s) haben keine Definition.",
+                ))
+            if au["spelling_variants"] or au["cross_level_same"]:
+                warns.append(self.L(
+                    "• Consistency Audit'te çözülmemiş benzer yazım veya seviye çakışması var.",
+                    "• Consistency Audit has unresolved spelling variants or cross-level duplicates.",
+                    "• Es gibt ungelöste Schreibvarianten oder Ebenenkonflikte im Audit.",
+                ))
+            if warns:
+                proceed = messagebox.askyesno(
+                    self.L("Dışa Aktarım Öncesi Uyarı", "Pre-Export Warning", "Warnung vor Export"),
+                    "\n".join(warns) + "\n\n" + self.L("Yine de dışa aktarmak istiyor musunuz?", "Continue exporting anyway?", "Trotzdem exportieren?"),
+                )
+                if not proceed:
+                    return
+
+            proj_name = self.mgr.data.get("project_name") or "FIELD"
+            out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Ikinci_Kodlayici_Sablon.xlsx")
+            try:
+                self.engine.export_intercoder_excel(sel_ids, out_path)
+                from ilber_field_project import open_path_crossplatform
+                open_path_crossplatform(out_path)
+                self.status_lbl.configure(text=self.L(f"Şablon oluşturuldu: {os.path.basename(out_path)}", f"Template created: {os.path.basename(out_path)}", f"Vorlage erstellt: {os.path.basename(out_path)}"))
+            except Exception as exc:
+                messagebox.showerror(self.L("Hata", "Error", "Fehler"), str(exc))
+
+        def _do_import():
+            path = filedialog.askopenfilename(
+                title=self.L("İkinci Kodlayıcı Excel Dosyasını Seçin", "Select 2nd Coder Excel File", "Excel-Datei des 2. Codierers wählen"),
+                filetypes=[("Excel", "*.xlsx"), ("All Files", "*.*")],
+            )
+            if not path:
+                return
+            sel_ids = [iv_id for iv_id, v in self._ic_iv_vars.items() if v.get()]
+            default_iv = sel_ids[0] if len(sel_ids) == 1 else (ivs[0].get("id", "") if ivs else "")
+            try:
+                res = self.engine.import_intercoder_excel(path, default_iv_id=default_iv)
+                self.engine.compute_intercoder_agreement()
+                unk = res.get("unknown_names") or []
+                if unk:
+                    messagebox.showwarning(
+                        self.L("Bilinmeyen Kodlar", "Unknown Codes", "Unbekannte Codes"),
+                        self.L(
+                            "Kod kitabında bulunmayan adlar tespit edildi (yoksayıldı):\n• ",
+                            "Names not found in codebook were detected (ignored):\n• ",
+                            "Nicht im Codebuch gefundene Namen:\n• ",
+                        ) + "\n• ".join(unk),
+                    )
+                self.refresh()
+            except Exception as exc:
+                messagebox.showerror(self.L("Hata", "Error", "Fehler"), str(exc))
+
+        def _do_recalc():
+            self.engine.compute_intercoder_agreement()
+            self.refresh()
+
+        ctk.CTkButton(btn_row, text=self.L("📤 İkinci kodlayıcı için dışa aktar", "📤 Export for 2nd coder", "📤 Für 2. Codierer exportieren"), height=30, fg_color="#2563EB", font=ctk.CTkFont(size=11, weight="bold"), command=_do_export).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btn_row, text=self.L("📥 Kodlamayı yükle", "📥 Import coding", "📥 Codierung importieren"), height=30, fg_color="#059669", font=ctk.CTkFont(size=11, weight="bold"), command=_do_import).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btn_row, text=self.L("🔄 Yeniden hesapla", "🔄 Recalculate", "🔄 Neu berechnen"), height=30, fg_color="#7C3AED", font=ctk.CTkFont(size=11, weight="bold"), command=_do_recalc).pack(side="left")
+
+        # Results display
+        ic_data = ind.get("intercoder") or {}
+        if not (ic_data.get("coder2_by_iv") or {}):
+            empty = ctk.CTkFrame(self.stage, fg_color="#FFFFFF", corner_radius=8, border_width=1, border_color="#CBD5E1")
+            empty.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+            ctk.CTkLabel(
+                empty,
+                text=self.L(
+                    "Henüz ikinci kodlayıcı dosyası yüklenmedi.\n1. Görüşmeleri seçip 'İkinci kodlayıcı için dışa aktar' düğmesine basın.\n2. İkinci kodlayıcı Excel'in 'Kod' sütununu doldursun.\n3. 'Kodlamayı yükle' ile dosyayı içe aktarın.",
+                    "No 2nd coder file imported yet.\n1. Select interviews and click 'Export for 2nd coder'.\n2. Have the 2nd coder fill the 'Kod' column in Excel.\n3. Click 'Import coding' to load the file.",
+                    "Noch keine Datei des 2. Codierers importiert.",
+                ),
+                font=ctk.CTkFont(size=12),
+                text_color="#64748B",
+                justify="left",
+            ).pack(padx=20, pady=30, anchor="w")
+            self.status_lbl.configure(text=self.L("Kodlayıcı Uyumu hazır.", "Intercoder Agreement ready.", "Intercoder-Übereinstimmung bereit."))
+            return
+
+        rep = self.engine.compute_intercoder_agreement()
+        scroll = ctk.CTkScrollableFrame(self.stage, fg_color="#FFFFFF", corner_radius=8, border_width=1, border_color="#CBD5E1")
+        scroll.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        # Summary KPI bar
+        kpi = ctk.CTkFrame(scroll, fg_color="#EEF2FF", corner_radius=8, border_width=1, border_color="#C7D2FE")
+        kpi.pack(fill="x", padx=10, pady=(10, 8))
+        pct_str = f"{rep['pct']:.1f}%"
+        first_dt = rep.get("first_calc") or rep.get("date") or "-"
+        latest_dt = rep.get("date") or "-"
+        ctk.CTkLabel(
+            kpi,
+            text=self.L(
+                f"📊 Toplam Uyum: {pct_str}   |   Kodlanan Satır: {rep['total']}   |   Görüş Birliği: {rep['agree']}   |   Görüş Ayrılığı: {rep['disagree']}",
+                f"📊 Overall Agreement: {pct_str}   |   Coded Lines: {rep['total']}   |   Agree: {rep['agree']}   |   Disagree: {rep['disagree']}",
+                f"📊 Gesamtübereinstimmung: {pct_str}   |   Zeilen: {rep['total']}   |   Einig: {rep['agree']}   |   Uneinig: {rep['disagree']}",
+            ),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color="#1E3A8A",
+        ).pack(anchor="w", padx=12, pady=(8, 2))
+        ctk.CTkLabel(
+            kpi,
+            text=self.L(
+                f"İlk Hesaplama: {first_dt}   ·   Son Güncelleme: {latest_dt}",
+                f"Initial Calculation: {first_dt}   ·   Last Updated: {latest_dt}",
+                f"Erstberechnung: {first_dt}   ·   Aktualisiert: {latest_dt}",
+            ),
+            font=ctk.CTkFont(size=10),
+            text_color="#475569",
+        ).pack(anchor="w", padx=12, pady=(0, 8))
+
+        if rep.get("unknown_names"):
+            uf = ctk.CTkFrame(scroll, fg_color="#FEF3C7", corner_radius=6, border_width=1, border_color="#FDE68A")
+            uf.pack(fill="x", padx=10, pady=(0, 8))
+            ctk.CTkLabel(
+                uf,
+                text="⚠ " + self.L("Kod kitabında bulunmayan adlar: ", "Unknown code names: ", "Unbekannte Codes: ") + ", ".join(rep["unknown_names"]),
+                font=ctk.CTkFont(size=11),
+                text_color="#92400E",
+            ).pack(anchor="w", padx=10, pady=6)
+
+        # Per-code table
+        ctk.CTkLabel(
+            scroll,
+            text=self.L("Kod Bazında Uyum", "Agreement by Code", "Übereinstimmung nach Code"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#1E293B",
+        ).pack(anchor="w", padx=12, pady=(6, 4))
+
+        tbl_f = ctk.CTkFrame(scroll, fg_color="#F8FAFC", corner_radius=6, border_width=1, border_color="#E2E8F0")
+        tbl_f.pack(fill="x", padx=10, pady=(0, 10))
+        hdr = ctk.CTkFrame(tbl_f, fg_color="#E2E8F0")
+        hdr.pack(fill="x")
+        cols = [
+            (self.L("Kod", "Code", "Code"), 260),
+            (self.L("İkisi de", "Both", "Beide"), 80),
+            (self.L("Yalnız 1.", "Only 1st", "Nur 1."), 80),
+            (self.L("Yalnız 2.", "Only 2nd", "Nur 2."), 80),
+            ("%", 70),
+        ]
+        for lbl, w in cols:
+            ctk.CTkLabel(hdr, text=lbl, width=w, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E293B").pack(side="left", padx=6, pady=4)
+
+        for row in rep["per_code"]:
+            rf = ctk.CTkFrame(tbl_f, fg_color="transparent")
+            rf.pack(fill="x")
+            ctk.CTkLabel(rf, text=row["name"], width=260, anchor="w", font=ctk.CTkFont(size=11), text_color="#0F172A").pack(side="left", padx=6, pady=2)
+            ctk.CTkLabel(rf, text=str(row["both"]), width=80, anchor="w", font=ctk.CTkFont(size=11), text_color="#059669").pack(side="left", padx=6, pady=2)
+            ctk.CTkLabel(rf, text=str(row["c1_only"]), width=80, anchor="w", font=ctk.CTkFont(size=11), text_color="#B45309").pack(side="left", padx=6, pady=2)
+            ctk.CTkLabel(rf, text=str(row["c2_only"]), width=80, anchor="w", font=ctk.CTkFont(size=11), text_color="#7C3AED").pack(side="left", padx=6, pady=2)
+            ctk.CTkLabel(rf, text=f"{row['pct']:.1f}%", width=70, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E293B").pack(side="left", padx=6, pady=2)
+
+        # Disagreement rows
+        dis_rows = rep.get("disagree_rows") or []
+        ctk.CTkLabel(
+            scroll,
+            text=self.L(f"Uyuşmayan Satırlar ({len(dis_rows)})", f"Disagreement Lines ({len(dis_rows)})", f"Abweichende Zeilen ({len(dis_rows)})"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#991B1B",
+        ).pack(anchor="w", padx=12, pady=(6, 4))
+
+        if not dis_rows:
+            ctk.CTkLabel(scroll, text="✓ " + self.L("Uyuşmayan satır yok.", "No disagreement lines.", "Keine Abweichungen."), font=ctk.CTkFont(size=11), text_color="#059669").pack(anchor="w", padx=14, pady=(0, 12))
+        else:
+            for d in dis_rows[:150]:
+                df = ctk.CTkFrame(scroll, fg_color="#FEF2F2", corner_radius=6, border_width=1, border_color="#FECACA")
+                df.pack(fill="x", padx=10, pady=3)
+                top_d = ctk.CTkFrame(df, fg_color="transparent")
+                top_d.pack(fill="x", padx=8, pady=(4, 2))
+                ctk.CTkLabel(top_d, text=f"[{d['ts']}] {d['text'][:110]}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E293B").pack(side="left")
+                ctk.CTkButton(
+                    top_d,
+                    text=self.L("Satıra git", "Go to line", "Zur Zeile"),
+                    width=84,
+                    height=24,
+                    fg_color="#2563EB",
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    command=lambda iv_id=d["iv_id"], si=d["seg_idx"]: self._go_to_studio_line(iv_id, si),
+                ).pack(side="right")
+                ctk.CTkLabel(
+                    df,
+                    text=f"1. {self.L('Kodlayıcı', 'Coder', 'Codierer')}: {d['c1_label']}   |   2. {self.L('Kodlayıcı', 'Coder', 'Codierer')}: {d['c2_label']}",
+                    font=ctk.CTkFont(size=11),
+                    text_color="#991B1B",
+                ).pack(anchor="w", padx=8, pady=(0, 5))
+
+        self.status_lbl.configure(text=self.L(f"Kodlayıcı Uyumu: {pct_str} ({rep['agree']}/{rep['total']})", f"Intercoder Agreement: {pct_str} ({rep['agree']}/{rep['total']})", f"Übereinstimmung: {pct_str}"))
 
     # =========================================================================
     # TAB 4: TEMA HİYERARŞİSİ (B5)
@@ -1327,9 +2186,11 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         sel_lbl.pack(anchor="w", padx=8, pady=(6, 2))
 
         cur_sel = {"level": None, "id": None, "name": ""}
-        tgt_var = ctk.StringVar(value="")
-        tgt_menu = ctk.CTkOptionMenu(ctrl, variable=tgt_var, values=[""], height=26, font=ctk.CTkFont(size=11))
+        tgt_placeholder = self.L("Hedef seçin…", "Select target…", "Ziel wählen…")
+        tgt_var = ctk.StringVar(value=tgt_placeholder)
+        tgt_menu = ctk.CTkOptionMenu(ctrl, variable=tgt_var, values=[tgt_placeholder], height=26, font=ctk.CTkFont(size=11))
         tgt_menu.pack(fill="x", padx=8, pady=2)
+        tgt_action_map = {}
 
         btn_r = ctk.CTkFrame(ctrl, fg_color="transparent")
         btn_r.pack(fill="x", padx=8, pady=(2, 6))
@@ -1341,17 +2202,36 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         def _show_quotes(level: str, item_id: str, name: str, occs: list):
             cur_sel["level"], cur_sel["id"], cur_sel["name"] = level, item_id, name
             sel_lbl.configure(text=f"[{level.upper()}] {name}")
-            # Populate dropdown targets based on level
+            tgt_action_map.clear()
+            opts = [tgt_placeholder]
             if level == "code":
-                opts = [f"cat:{k['id']}: {k['name']}" for k in ind["categories"].values()] + [f"merge:{c['id']}: {c['name']}" for c in ind["codes"].values() if c["id"] != item_id]
+                for k in ind["categories"].values():
+                    lbl = self.L(f"📁 Taşı → {k['name']}", f"📁 Move → {k['name']}", f"📁 Verschieben → {k['name']}")
+                    tgt_action_map[lbl] = ("cat", k["id"])
+                    opts.append(lbl)
+                for c in ind["codes"].values():
+                    if c["id"] != item_id:
+                        lbl = self.L(f"🔀 Birleştir → {c['name']}", f"🔀 Merge → {c['name']}", f"🔀 Zusammenführen → {c['name']}")
+                        tgt_action_map[lbl] = ("merge", c["id"])
+                        opts.append(lbl)
             elif level == "category":
-                opts = [f"theme:{t['id']}: {t['name']}" for t in ind["themes"].values()] + [f"merge:{k['id']}: {k['name']}" for k in ind["categories"].values() if k["id"] != item_id]
+                for t in ind["themes"].values():
+                    lbl = self.L(f"🏷️ Taşı → {t['name']}", f"🏷️ Move → {t['name']}", f"🏷️ Verschieben → {t['name']}")
+                    tgt_action_map[lbl] = ("theme", t["id"])
+                    opts.append(lbl)
+                for k in ind["categories"].values():
+                    if k["id"] != item_id:
+                        lbl = self.L(f"🔀 Birleştir → {k['name']}", f"🔀 Merge → {k['name']}", f"🔀 Zusammenführen → {k['name']}")
+                        tgt_action_map[lbl] = ("merge", k["id"])
+                        opts.append(lbl)
             else:
-                opts = [f"merge:{t['id']}: {t['name']}" for t in ind["themes"].values() if t["id"] != item_id]
-            if not opts:
-                opts = [""]
+                for t in ind["themes"].values():
+                    if t["id"] != item_id:
+                        lbl = self.L(f"🔀 Birleştir → {t['name']}", f"🔀 Merge → {t['name']}", f"🔀 Zusammenführen → {t['name']}")
+                        tgt_action_map[lbl] = ("merge", t["id"])
+                        opts.append(lbl)
             tgt_menu.configure(values=opts)
-            tgt_var.set(opts[0])
+            tgt_var.set(tgt_placeholder)
 
             for w in q_scroll.winfo_children():
                 w.destroy()
@@ -1362,6 +2242,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             for o in occs:
                 by_p.setdefault(o["participant"], []).append(o)
             for pc, p_occs in by_p.items():
+                p_occs.sort(key=lambda o: (o.get("iv_id", ""), float(o.get("start", 0.0)), int(o.get("seg_idx", 0))))
                 card = ctk.CTkFrame(q_scroll, fg_color="#F8FAFC", corner_radius=8, border_width=1, border_color="#E2E8F0")
                 card.pack(fill="x", pady=4)
                 prof = self.panel._format_participant_profile_short(pc)
@@ -1374,10 +2255,9 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         def _do_move_or_merge():
             lv, iid = cur_sel["level"], cur_sel["id"]
             val = tgt_var.get()
-            if not lv or not iid or ":" not in val:
+            if not lv or not iid or val not in tgt_action_map:
                 return
-            act, rest = val.split(":", 1)
-            tid = rest.split(":", 1)[0].strip()
+            act, tid = tgt_action_map[val]
             if act == "cat" and lv == "code":
                 self.engine.push_undo("move_code")
                 self.engine.assign_code_to_category(iid, tid)
@@ -1498,7 +2378,43 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         return tree, col_specs, rows, total_p
 
+    def _fmt_freq_pct(self, pct: float) -> str:
+        s = f"{float(pct):.1f}"
+        lang = str(self.mgr.data.get("language") or getattr(self.panel, "lang", "TR") or "TR").upper()
+        if hasattr(self.panel, "app") and hasattr(self.panel.app, "lang_var"):
+            lang = str(self.panel.app.lang_var.get() or lang).upper()
+        if lang.startswith("TR") or lang.startswith("DE"):
+            return s.replace(".", ",")
+        return s
+
     def _render_matrix(self):
+        # View Switcher: [Matris] [Frekans Tablosu]
+        view_bar = ctk.CTkFrame(self.stage, fg_color="#EEF2FF", corner_radius=8, border_width=1, border_color="#C7D2FE")
+        view_bar.pack(fill="x", padx=8, pady=(6, 2))
+        ctk.CTkLabel(view_bar, text=self.L("Görünüm:", "View:", "Ansicht:"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(10, 6), pady=5)
+        ctk.CTkButton(
+            view_bar,
+            text=self.L("Matris", "Matrix", "Matrix"),
+            width=110,
+            height=26,
+            fg_color="#2563EB" if self._matrix_view == "matrix" else "#94A3B8",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: (setattr(self, "_matrix_view", "matrix"), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=3, pady=4)
+        ctk.CTkButton(
+            view_bar,
+            text=self.L("Frekans Tablosu", "Frequency Table", "Häufigkeitstabelle"),
+            width=145,
+            height=26,
+            fg_color="#2563EB" if self._matrix_view == "frequency" else "#94A3B8",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: (setattr(self, "_matrix_view", "frequency"), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=3, pady=4)
+
+        if self._matrix_view == "frequency":
+            self._render_frequency_table()
+            return
+
         # Controls bar
         ctrl = ctk.CTkFrame(self.stage, fg_color="#F8FAFC", corner_radius=8)
         ctrl.pack(fill="x", padx=8, pady=6)
@@ -1664,7 +2580,313 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         body_inner.bind("<Configure>", _update_scroll_regions)
         self.after(50, _update_scroll_regions)
-        self.status_lbl.configure(text=self.L("5- Matris (ilk satır ve ilk sütun sabit).", "5- Matrix (frozen header & first column).", "5- Matrix."))
+        tab_no = 6 if self.mgr.data.get("intercoder_enabled") else 5
+        self.status_lbl.configure(text=self.L(f"{tab_no}- Matris (ilk satır ve ilk sütun sabit).", f"{tab_no}- Matrix (frozen header & first column).", f"{tab_no}- Matrix."))
+
+    def _render_frequency_table(self):
+        # Settings bar
+        ctrl1 = ctk.CTkFrame(self.stage, fg_color="#F8FAFC", corner_radius=8)
+        ctrl1.pack(fill="x", padx=8, pady=(2, 4))
+
+        ctk.CTkLabel(ctrl1, text="f:", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 4), pady=5)
+        f_map = {
+            "participants": self.L("Katılımcı sayısı", "Participant count", "Teilnehmerzahl"),
+            "blocks": self.L("Blok sayısı", "Block count", "Blockanzahl"),
+        }
+        rev_f = {v: k for k, v in f_map.items()}
+        f_var = ctk.StringVar(value=f_map[self._freq_f_mode])
+        ctk.CTkOptionMenu(
+            ctrl1, variable=f_var, values=list(f_map.values()), width=140, height=26, font=ctk.CTkFont(size=11),
+            command=lambda ch: (setattr(self, "_freq_f_mode", rev_f.get(ch, "participants")), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=4)
+
+        ctk.CTkLabel(ctrl1, text=self.L("Düzen:", "Layout:", "Layout:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 4))
+        lay_map = {
+            "per_theme": self.L("Her tema için ayrı tablo", "Separate table per theme", "Pro Thema eine Tabelle"),
+            "single": self.L("Tek tablo", "Single table", "Einzeltabelle"),
+        }
+        rev_lay = {v: k for k, v in lay_map.items()}
+        lay_var = ctk.StringVar(value=lay_map[self._freq_layout])
+        ctk.CTkOptionMenu(
+            ctrl1, variable=lay_var, values=list(lay_map.values()), width=180, height=26, font=ctk.CTkFont(size=11),
+            command=lambda ch: (setattr(self, "_freq_layout", rev_lay.get(ch, "per_theme")), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=4)
+
+        ctk.CTkLabel(ctrl1, text=self.L("Gruplanmamış:", "Ungrouped:", "Ungruppiert:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 4))
+        ung_map = {
+            False: self.L("Dahil etme", "Exclude", "Ausschließen"),
+            True: self.L("En sona ekle", "Append at end", "Am Ende anfügen"),
+        }
+        rev_ung = {v: k for k, v in ung_map.items()}
+        ung_var = ctk.StringVar(value=ung_map[self._freq_include_ungrouped])
+        ctk.CTkOptionMenu(
+            ctrl1, variable=ung_var, values=list(ung_map.values()), width=120, height=26, font=ctk.CTkFont(size=11),
+            command=lambda ch: (setattr(self, "_freq_include_ungrouped", rev_ung.get(ch, False)), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=4)
+
+        ctk.CTkLabel(ctrl1, text=self.L("Profile göre ayır:", "Split by profile:", "Nach Profil:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 4))
+        none_lbl = self.L("Yok", "None", "Keine")
+        pf_opts = [none_lbl] + list(self.mgr.data.get("profile_fields", []))
+        sf_var = ctk.StringVar(value=self._freq_split_field or none_lbl)
+        ctk.CTkOptionMenu(
+            ctrl1, variable=sf_var, values=pf_opts, width=130, height=26, font=ctk.CTkFont(size=11),
+            command=lambda ch: (setattr(self, "_freq_split_field", "" if ch == none_lbl else ch), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=4)
+
+        # Column toggles row
+        ctrl2 = ctk.CTkFrame(self.stage, fg_color="#F8FAFC", corner_radius=8)
+        ctrl2.pack(fill="x", padx=8, pady=(0, 4))
+        ctk.CTkLabel(ctrl2, text=self.L("Sütunlar:", "Columns:", "Spalten:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 6), pady=4)
+        col_labels = [
+            ("theme", self.L("Tema", "Theme", "Thema")),
+            ("category", self.L("Kategori", "Category", "Kategorie")),
+            ("code", self.L("Kod", "Code", "Code")),
+            ("f", "f"),
+            ("pct", "%"),
+            ("participants", self.L("Katılımcılar", "Participants", "Teilnehmer")),
+        ]
+        for ck, clbl in col_labels:
+            cv = ctk.BooleanVar(value=self._freq_cols.get(ck, True))
+            ctk.CTkCheckBox(
+                ctrl2, text=clbl, variable=cv, width=78, font=ctk.CTkFont(size=11),
+                command=lambda k=ck, v=cv: (self._freq_cols.__setitem__(k, bool(v.get())), self._switch_subtab("matrix")),
+            ).pack(side="left", padx=4)
+
+        fdata = self.engine.build_frequency_data(
+            f_mode=self._freq_f_mode,
+            include_ungrouped=self._freq_include_ungrouped,
+            split_field=self._freq_split_field,
+            ungrouped_label=self.L("Gruplanmamış Kodlar", "Ungrouped Codes", "Ungruppierte Codes"),
+            unspecified_label=self.L("(Belirtilmemiş)", "(Unspecified)", "(Nicht angegeben)"),
+        )
+
+        if fdata["audit_warn_count"] > 0:
+            aw = ctk.CTkFrame(self.stage, fg_color="#FEF3C7", corner_radius=6, border_width=1, border_color="#FDE68A")
+            aw.pack(fill="x", padx=8, pady=(0, 4))
+            ctk.CTkLabel(
+                aw,
+                text="⚠ " + self.L(
+                    f"Consistency Audit'te {fdata['audit_warn_count']} sorun var; sayılar etkilenebilir.",
+                    f"Consistency Audit has {fdata['audit_warn_count']} issue(s); counts may be affected.",
+                    f"Consistency Audit hat {fdata['audit_warn_count']} Problem(e); Zahlen können betroffen sein.",
+                ),
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color="#92400E",
+            ).pack(anchor="w", padx=10, pady=4)
+
+        split = ctk.CTkFrame(self.stage, fg_color="transparent")
+        split.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        tbl_scroll = ctk.CTkScrollableFrame(split, fg_color="#FFFFFF", corner_radius=8, border_width=1, border_color="#CBD5E1")
+        tbl_scroll.pack(side="left", fill="both", expand=True)
+
+        side_q = ctk.CTkFrame(split, fg_color="#F8FAFC", width=300, corner_radius=8, border_width=1, border_color="#CBD5E1")
+        side_q.pack(side="right", fill="y", padx=(6, 0))
+        side_q.pack_propagate(False)
+        ctk.CTkLabel(side_q, text=self.L("💬 Hücre Alıntıları", "💬 Cell Quotes", "💬 Zellenzitate"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=10, pady=(8, 4))
+        side_scroll = ctk.CTkScrollableFrame(side_q, fg_color="#FFFFFF")
+        side_scroll.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+
+        def _show_freq_quotes(label: str, occs: list):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(side_scroll, text=f"{label} ({len(occs)})", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=260).pack(anchor="w", padx=6, pady=4)
+            if not occs:
+                ctk.CTkLabel(side_scroll, text="–", text_color="#94A3B8").pack(pady=16)
+                return
+            for o in occs:
+                ctk.CTkLabel(side_scroll, text=f"[{o['participant']} · {o['ts']}] \"{o['text']}\"", font=ctk.CTkFont(size=11), wraplength=260, justify="left").pack(anchor="w", padx=6, pady=3)
+
+        cols = self._freq_cols
+        split_vals = fdata["split_vals"]
+
+        if self._freq_layout == "single":
+            all_rows = [r for tt in fdata["theme_tables"] for r in tt["rows"]]
+            tables_to_draw = [(
+                1,
+                self.L("Tablo 1. Temalar, kategoriler ve kodlar", "Table 1. Themes, categories and codes", "Tabelle 1. Themen, Kategorien und Codes"),
+                all_rows,
+            )]
+        else:
+            tables_to_draw = [
+                (
+                    idx,
+                    self.L(
+                        f"Tablo {idx}. {tt['theme_name']} temasına ilişkin kategori ve kodlar",
+                        f"Table {idx}. Categories and codes for theme {tt['theme_name']}",
+                        f"Tabelle {idx}. Kategorien und Codes zu {tt['theme_name']}",
+                    ),
+                    tt["rows"],
+                )
+                for idx, tt in enumerate(fdata["theme_tables"], 1)
+            ]
+
+        note_parts = [self.L(f"n = {fdata['coded_n']} görüşme", f"n = {fdata['coded_n']} interviews", f"n = {fdata['coded_n']} Interviews")]
+        if not fdata["include_ungrouped"] and fdata["ungrouped_count"] > 0:
+            note_parts.append(self.L(
+                f"Kategoriye atanmamış {fdata['ungrouped_count']} kod tabloya dahil edilmemiştir.",
+                f"{fdata['ungrouped_count']} ungrouped code(s) excluded from table.",
+                f"{fdata['ungrouped_count']} nicht gruppierte(r) Code(s) ausgeschlossen.",
+            ))
+        note_text = self.L("Not: ", "Note: ", "Hinweis: ") + " ".join(note_parts)
+
+        if not tables_to_draw:
+            ctk.CTkLabel(tbl_scroll, text=self.L("Gösterilecek tema/kod yok.", "No themes or codes to display.", "Keine Themen oder Codes."), text_color="#64748B").pack(pady=24)
+
+        for _, title_str, rows in tables_to_draw:
+            ctk.CTkLabel(tbl_scroll, text=title_str, font=ctk.CTkFont(size=12, weight="bold"), text_color="#0F172A").pack(anchor="w", padx=10, pady=(10, 4))
+            tf = ctk.CTkFrame(tbl_scroll, fg_color="#FFFFFF", corner_radius=4, border_width=1, border_color="#CBD5E1")
+            tf.pack(fill="x", padx=10, pady=(0, 4))
+
+            hdr = ctk.CTkFrame(tf, fg_color="#F1F5F9")
+            hdr.pack(fill="x")
+            if cols.get("theme", True):
+                ctk.CTkLabel(hdr, text=self.L("Tema", "Theme", "Thema"), width=150, anchor="w", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6, pady=4)
+            if cols.get("category", True):
+                ctk.CTkLabel(hdr, text=self.L("Kategori", "Category", "Kategorie"), width=150, anchor="w", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6, pady=4)
+            if cols.get("code", True):
+                ctk.CTkLabel(hdr, text=self.L("Kod", "Code", "Code"), width=180, anchor="w", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6, pady=4)
+            if cols.get("f", True):
+                if split_vals:
+                    for pv in split_vals:
+                        ctk.CTkLabel(hdr, text=f"{pv} f", width=75, anchor="center", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=4, pady=4)
+                    ctk.CTkLabel(hdr, text=self.L("Toplam f", "Total f", "Gesamt f"), width=65, anchor="center", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=4, pady=4)
+                else:
+                    ctk.CTkLabel(hdr, text="f", width=55, anchor="center", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=4, pady=4)
+            if cols.get("pct", True):
+                ctk.CTkLabel(hdr, text="%", width=55, anchor="center", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=4, pady=4)
+            if cols.get("participants", True):
+                ctk.CTkLabel(hdr, text=self.L("Katılımcılar", "Participants", "Teilnehmer"), width=190, anchor="w", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6, pady=4)
+
+            for r in rows:
+                rtype = r.get("row_type", "code")
+                row_bg = "#EEF2FF" if rtype == "theme" else ("#F8FAFC" if rtype == "category" else "transparent")
+                is_sum = rtype in ("theme", "category")
+                rf = ctk.CTkFrame(tf, fg_color=row_bg)
+                rf.pack(fill="x")
+                if cols.get("theme", True):
+                    ctk.CTkLabel(rf, text=r["theme_disp"], width=150, anchor="w", font=ctk.CTkFont(size=11, weight="bold" if r["theme_disp"] else "normal")).pack(side="left", padx=6, pady=2)
+                if cols.get("category", True):
+                    ctk.CTkLabel(rf, text=r["category_disp"], width=150, anchor="w", font=ctk.CTkFont(size=11, weight="bold" if is_sum and r["category_disp"] else "normal")).pack(side="left", padx=6, pady=2)
+                if cols.get("code", True):
+                    ctk.CTkLabel(rf, text=r["code"], width=180, anchor="w", font=ctk.CTkFont(size=11)).pack(side="left", padx=6, pady=2)
+                q_lbl = r["code"] or r["category"] or r["theme"]
+                if cols.get("f", True):
+                    if split_vals:
+                        for pv in split_vals:
+                            ctk.CTkLabel(rf, text=str(r["split_counts"].get(pv, 0)), width=75, anchor="center", font=ctk.CTkFont(size=11, weight="bold" if is_sum else "normal")).pack(side="left", padx=4, pady=2)
+                        ctk.CTkButton(
+                            rf, text=str(r["f"]), width=65, height=24, fg_color="#EFF6FF", hover_color="#DBEAFE", text_color="#1D4ED8",
+                            font=ctk.CTkFont(size=11, weight="bold"),
+                            command=lambda lbl=q_lbl, oc=r["occs"]: _show_freq_quotes(lbl, oc),
+                        ).pack(side="left", padx=4, pady=2)
+                    else:
+                        ctk.CTkButton(
+                            rf, text=str(r["f"]), width=55, height=24, fg_color="#EFF6FF", hover_color="#DBEAFE", text_color="#1D4ED8",
+                            font=ctk.CTkFont(size=11, weight="bold"),
+                            command=lambda lbl=q_lbl, oc=r["occs"]: _show_freq_quotes(lbl, oc),
+                        ).pack(side="left", padx=4, pady=2)
+                if cols.get("pct", True):
+                    ctk.CTkLabel(rf, text=self._fmt_freq_pct(r["pct"]), width=55, anchor="center", font=ctk.CTkFont(size=11, weight="bold" if is_sum else "normal")).pack(side="left", padx=4, pady=2)
+                if cols.get("participants", True):
+                    ctk.CTkLabel(rf, text=r["participants_str"] or "–", width=190, anchor="w", font=ctk.CTkFont(size=11), wraplength=185, justify="left").pack(side="left", padx=6, pady=2)
+
+            ctk.CTkLabel(tbl_scroll, text=note_text, font=ctk.CTkFont(size=10, slant="italic"), text_color="#475569").pack(anchor="w", padx=10, pady=(0, 8))
+
+        tab_no = 6 if self.mgr.data.get("intercoder_enabled") else 5
+        self.status_lbl.configure(text=self.L(f"{tab_no}- Frekans Tablosu hazır.", f"{tab_no}- Frequency Table ready.", f"{tab_no}- Häufigkeitstabelle bereit."))
+
+    def _write_apa_freq_table_docx(self, doc, title: str, rows: list, note_text: str, cols: dict, split_vals: list):
+        """Write an APA-formatted frequency table to a python-docx Document (no vertical borders, horizontal top/header-bottom/table-bottom only)."""
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        p_title = doc.add_paragraph()
+        r_t = p_title.add_run(title)
+        r_t.bold = True
+
+        headers = []
+        if cols.get("theme", True):
+            headers.append(self.L("Tema", "Theme", "Thema"))
+        if cols.get("category", True):
+            headers.append(self.L("Kategori", "Category", "Kategorie"))
+        if cols.get("code", True):
+            headers.append(self.L("Kod", "Code", "Code"))
+        if cols.get("f", True):
+            if split_vals:
+                for pv in split_vals:
+                    headers.append(f"{pv} f")
+                headers.append(self.L("Toplam f", "Total f", "Gesamt f"))
+            else:
+                headers.append("f")
+        if cols.get("pct", True):
+            headers.append("%")
+        if cols.get("participants", True):
+            headers.append(self.L("Katılımcılar", "Participants", "Teilnehmer"))
+
+        tbl = doc.add_table(rows=1, cols=len(headers))
+        # Clear all default borders
+        tbl_pr = tbl._tbl.tblPr
+        borders = OxmlElement("w:tblBorders")
+        for bname in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = OxmlElement(f"w:{bname}")
+            el.set(qn("w:val"), "none")
+            borders.append(el)
+        tbl_pr.append(borders)
+
+        def _set_cell_borders(cell, top=False, bottom=False):
+            tc_pr = cell._tc.get_or_add_tcPr()
+            tcb = OxmlElement("w:tcBorders")
+            for bname, on in (("top", top), ("bottom", bottom), ("left", False), ("right", False)):
+                el = OxmlElement(f"w:{bname}")
+                if on:
+                    el.set(qn("w:val"), "single")
+                    el.set(qn("w:sz"), "6")
+                    el.set(qn("w:space"), "0")
+                    el.set(qn("w:color"), "000000")
+                else:
+                    el.set(qn("w:val"), "none")
+                tcb.append(el)
+            tc_pr.append(tcb)
+
+        hdr_cells = tbl.rows[0].cells
+        for i, htxt in enumerate(headers):
+            hdr_cells[i].text = ""
+            run = hdr_cells[i].paragraphs[0].add_run(htxt)
+            run.bold = True
+            _set_cell_borders(hdr_cells[i], top=True, bottom=True)
+
+        for r_idx, r in enumerate(rows):
+            rc = tbl.add_row().cells
+            vals = []
+            if cols.get("theme", True):
+                vals.append(r["theme_disp"])
+            if cols.get("category", True):
+                vals.append(r["category_disp"])
+            if cols.get("code", True):
+                vals.append(r["code"])
+            if cols.get("f", True):
+                if split_vals:
+                    for pv in split_vals:
+                        vals.append(str(r["split_counts"].get(pv, 0)))
+                    vals.append(str(r["f"]))
+                else:
+                    vals.append(str(r["f"]))
+            if cols.get("pct", True):
+                vals.append(self._fmt_freq_pct(r["pct"]))
+            if cols.get("participants", True):
+                vals.append(r["participants_str"] or "–")
+
+            is_last = (r_idx == len(rows) - 1)
+            for i, vtxt in enumerate(vals):
+                rc[i].text = str(vtxt)
+                if is_last:
+                    _set_cell_borders(rc[i], top=False, bottom=True)
+
+        if note_text:
+            p_n = doc.add_paragraph()
+            rn = p_n.add_run(note_text)
+            rn.italic = True
 
     # =========================================================================
     # TAB 6: BULGULAR İSKELETİ (B6)
@@ -1712,6 +2934,15 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         app_v = ctk.BooleanVar(value=True)
         ctk.CTkCheckBox(cfg_bar, text=self.L("Ek 1 & Ek 2", "Appendices 1 & 2", "Anhänge 1 & 2"), variable=app_v, font=ctk.CTkFont(size=11)).pack(side="left", padx=6)
 
+        freq_tbl_v = ctk.BooleanVar(value=getattr(self, "_findings_freq_tables", True))
+        ctk.CTkCheckBox(
+            cfg_bar,
+            text=self.L("Her temanın başına frekans tablosunu ekle", "Add frequency table per theme", "Häufigkeitstabelle pro Thema"),
+            variable=freq_tbl_v,
+            font=ctk.CTkFont(size=11),
+            command=lambda: setattr(self, "_findings_freq_tables", bool(freq_tbl_v.get())),
+        ).pack(side="left", padx=6)
+
         all_pf = list(self.mgr.data.get("profile_fields", []))
         pf_var = ctk.StringVar(value=", ".join(all_pf[:2]))
         ctk.CTkLabel(cfg_bar, text=self.L("Profil Alanları:", "Profile Fields:", "Profilfelder:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(6, 3))
@@ -1731,24 +2962,57 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             except Exception:
                 mq = 3
             pfs = [x.strip() for x in pf_var.get().split(",") if x.strip()]
-            self._findings_opts = (st_sec, mq, show_codes_v.get(), app_v.get(), pfs)
+            inc_freq = bool(freq_tbl_v.get())
+            self._findings_freq_tables = inc_freq
+            self._findings_opts = (st_sec, mq, show_codes_v.get(), app_v.get(), pfs, inc_freq)
 
             tree, ind, total_p, _p_meta, _pick_quotes = self._build_findings_data(st_sec, mq, show_codes_v.get(), app_v.get(), pfs)
+            fdata = self.engine.build_frequency_data(
+                f_mode=self._freq_f_mode,
+                include_ungrouped=False,
+                split_field="",
+                ungrouped_label=self.L("Gruplanmamış Kodlar", "Ungrouped Codes", "Ungruppierte Codes"),
+                unspecified_label=self.L("(Belirtilmemiş)", "(Unspecified)", "(Nicht angegeben)"),
+            ) if inc_freq else None
+            ft_by_tid = {tt["theme_id"]: tt for tt in (fdata["theme_tables"] if fdata else [])}
+            coded_f = len(tree["coll"]["coded_files"])
+            total_f = len(self.mgr.data.get("interviews", []))
+            single_file_mode = (coded_f <= 1)
+            miss_def_lbl = self.L("tanım eksik", "definition missing", "Definition fehlt")
             lines = []
+            if single_file_mode:
+                lines.append(self.L(
+                    f"ℹ Not: Yalnızca {coded_f}/{total_f} görüşme kodlandı (tek katılımcı etiketi uygulanmadı).",
+                    f"ℹ Note: Only {coded_f}/{total_f} interview(s) coded (single-participant tags omitted).",
+                    f"ℹ Hinweis: Nur {coded_f}/{total_f} Interview(s) codiert.",
+                ))
+                lines.append("")
+            tbl_counter = 1
             for t_i, tn in enumerate(tree["themes"]):
                 t_num = st_sec + t_i
-                t_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else ""
+                t_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else "")
                 lines.append(f"{t_num}. {tn['name']}{t_tag}   [{tn['participants']}/{total_p} · {tn['blocks']} blok]")
+                if inc_freq and tn["id"] in ft_by_tid and ft_by_tid[tn["id"]]["rows"]:
+                    tt = ft_by_tid[tn["id"]]
+                    lines.append(self.L(
+                        f"  Tablo {tbl_counter}. {tn['name']} temasına ilişkin kategori ve kodlar",
+                        f"  Table {tbl_counter}. Categories and codes for theme {tn['name']}",
+                        f"  Tabelle {tbl_counter}. Kategorien und Codes zu {tn['name']}",
+                    ))
+                    for fr in tt["rows"]:
+                        lines.append(f"    {fr['category_disp'] or '—'} | {fr['code']} | f={fr['f']} | %{self._fmt_freq_pct(fr['pct'])} | {fr['participants_str'] or '–'}")
+                    lines.append(self.L(f"  Not: n = {fdata['coded_n']} görüşme", f"  Note: n = {fdata['coded_n']} interviews", f"  Hinweis: n = {fdata['coded_n']} Interviews"))
+                    tbl_counter += 1
                 lines.append(self.L("[Araştırmacı yorumu]", "[Researcher commentary]", "[Kommentar des Forschers]"))
                 lines.append("")
                 for k_i, kn in enumerate(tn["categories"], 1):
-                    k_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else ""
+                    k_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else "")
                     lines.append(f"  {t_num}.{k_i} {kn['name']}{k_tag}   [{kn['participants']}/{total_p} · {kn['blocks']} blok]")
                     for cn in kn["codes"]:
-                        c_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else ""
+                        c_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else "")
                         if show_codes_v.get():
-                            d_txt = f" — {cn['definition']}" if cn["definition"] else ""
-                            lines.append(f"    **{cn['name']}**{c_tag} ({cn['participants']}/{total_p} · {cn['blocks']}){d_txt}")
+                            d_val = str(cn.get("definition", "") or "").strip() or miss_def_lbl
+                            lines.append(f"    • {cn['name']}{c_tag} ({cn['participants']}/{total_p} · {cn['blocks']}) — {d_val}")
                         qs, fallback = _pick_quotes(cn["occs"])
                         if fallback and qs:
                             lines.append(f"      [{self.L('alıntı seçilmedi', 'no quote selected', 'kein Zitat gewählt')}]")
@@ -1759,15 +3023,19 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
             if app_v.get():
                 lines.append(self.L("=== EK 1: GRUPLANMAMIŞ KODLAR VE ALINTILARI ===", "=== APPENDIX 1: UNGROUPED CODES ===", "=== ANHANG 1 ==="))
-                for cn in tree["ungrouped_codes"]:
-                    lines.append(f"  • {cn['name']} ({cn['participants']}/{total_p} · {cn['blocks']})")
-                    qs, _ = _pick_quotes(cn["occs"])
-                    for o in qs:
-                        lines.append(f"      \"{o['text']}\" ({_p_meta(o['participant'])}, {o['ts']})")
+                if not tree["ungrouped_codes"]:
+                    lines.append("  " + self.L("Gruplanmamış kod yok.", "No ungrouped codes.", "Keine ungruppierten Codes."))
+                else:
+                    for cn in tree["ungrouped_codes"]:
+                        lines.append(f"  • {cn['name']} ({cn['participants']}/{total_p} · {cn['blocks']})")
+                        qs, _ = _pick_quotes(cn["occs"])
+                        for o in qs:
+                            lines.append(f"      \"{o['text']}\" ({_p_meta(o['participant'])}, {o['ts']})")
                 lines.append("")
                 lines.append(self.L("=== EK 2: KOD KİTABI TABLOSU ===", "=== APPENDIX 2: CODEBOOK ===", "=== ANHANG 2: CODEBUCH ==="))
                 for cid, cobj in sorted(ind["codes"].items(), key=lambda kv: kv[1]["name"].lower()):
-                    lines.append(f"  • {cobj['name']}: {cobj.get('definition', '')}")
+                    d_val = str(cobj.get("definition", "") or "").strip() or miss_def_lbl
+                    lines.append(f"  • {cobj['name']}: {d_val}")
 
             preview.delete("1.0", "end")
             preview.insert("1.0", "\n".join(lines))
@@ -1832,7 +3100,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 th_obj = ind["themes"].get(cat_obj.get("theme_id"), {}) if cat_obj.get("theme_id") else {}
                 occs = [o for o in coll["occ_by_code"].get(cid, []) if o.get("role") != "interviewer"]
                 ex_set = set(cobj.get("example_quote_ids") or [])
-                ex_texts = [f"[{o['participant']} {o['ts']}] {o['text']}" for o in occs if o["seg_id"] in ex_set]
+                ex_texts = [f"[{o['participant']} · {o['ts']}] {o['text']}" for o in occs if o["seg_id"] in ex_set]
                 r = tbl.add_row().cells
                 r[0].text = th_obj.get("name", "-")
                 r[1].text = cat_obj.get("name", "-")
@@ -1868,6 +3136,44 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             doc.add_heading(self.L(f"6. Dağılım (Kodlanmış Dosya: {au['coded_files_count']})", f"6. Distribution (Coded Files: {au['coded_files_count']})", f"6. Verteilung (Dateien: {au['coded_files_count']})"), level=2)
             for _, nm, pc, cnt in au["single_p_codes"]:
                 doc.add_paragraph(f"⚠ {nm} — {self.L(f'Tek katılımcı ({pc}, {cnt} blok)', f'Single participant ({pc}, {cnt} block(s))', f'Einzelteilnehmer ({pc}, {cnt})')}")
+
+        elif key == "intercoder":
+            out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Kodlayici_Uyumu.docx")
+            rep = self.engine.compute_intercoder_agreement()
+            doc.add_heading(f"{proj_name} — {self.L('Kodlayıcı Uyumu Raporu', 'Intercoder Agreement Report', 'Intercoder-Übereinstimmungsbericht')}", level=1)
+            pct_str = f"{rep['pct']:.1f}%"
+            doc.add_paragraph(self.L(
+                f"Toplam Uyum: {pct_str} | Kodlanan Satır: {rep['total']} | Görüş Birliği: {rep['agree']} | Görüş Ayrılığı: {rep['disagree']}",
+                f"Overall Agreement: {pct_str} | Coded Lines: {rep['total']} | Agree: {rep['agree']} | Disagree: {rep['disagree']}",
+                f"Gesamtübereinstimmung: {pct_str} | Zeilen: {rep['total']} | Einig: {rep['agree']} | Uneinig: {rep['disagree']}",
+            ))
+            doc.add_paragraph(self.L(
+                f"İlk Hesaplama Tarihi: {rep.get('first_calc') or '-'} | Son Güncelleme: {rep.get('date') or '-'}",
+                f"Initial Calculation Date: {rep.get('first_calc') or '-'} | Last Updated: {rep.get('date') or '-'}",
+                f"Erstberechnung: {rep.get('first_calc') or '-'} | Aktualisiert: {rep.get('date') or '-'}",
+            ))
+            doc.add_heading(self.L("Kod Bazında Uyum Tablosu", "Agreement by Code", "Übereinstimmung nach Code"), level=2)
+            tbl = doc.add_table(rows=1, cols=5)
+            tbl.style = "Table Grid"
+            hdr = tbl.rows[0].cells
+            hdr[0].text = self.L("Kod", "Code", "Code")
+            hdr[1].text = self.L("İkisi de", "Both", "Beide")
+            hdr[2].text = self.L("Yalnız 1.", "Only 1st", "Nur 1.")
+            hdr[3].text = self.L("Yalnız 2.", "Only 2nd", "Nur 2.")
+            hdr[4].text = "%"
+            for row in rep["per_code"]:
+                rc = tbl.add_row().cells
+                rc[0].text = str(row["name"])
+                rc[1].text = str(row["both"])
+                rc[2].text = str(row["c1_only"])
+                rc[3].text = str(row["c2_only"])
+                rc[4].text = f"{row['pct']:.1f}%"
+            doc.add_heading(self.L("Yöntem Bölümü İçin Örnek Cümle", "Methods Section Sentence", "Formulierung für den Methodenteil"), level=2)
+            doc.add_paragraph(self.L(
+                f"Kodlama güvenirliğini değerlendirmek amacıyla bağımsız bir ikinci kodlayıcı aynı kod kitabını kullanarak {rep['total']} kodlanmış satırı değerlendirmiş; iki kodlayıcı arasındaki satır bazlı yüzde uyum oranı %{rep['pct']:.1f} ({rep['agree']}/{rep['total']} görüş birliği) olarak hesaplanmıştır.",
+                f"To assess coding reliability, an independent second coder evaluated {rep['total']} coded segments using the same codebook; line-by-line percentage agreement between the two coders was {rep['pct']:.1f}% ({rep['agree']}/{rep['total']} agreements).",
+                f"Zur Bewertung der Codierreliabilität codierte eine unabhängige zweite Person {rep['total']} Segmente anhand desselben Codebuchs; die prozentuale Übereinstimmung betrug {rep['pct']:.1f}% ({rep['agree']}/{rep['total']}).",
+            ))
 
         elif key == "hierarchy":
             out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Theme_Hierarchy.docx")
@@ -1916,6 +3222,43 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                         )
                     )
 
+        elif key == "matrix" and getattr(self, "_matrix_view", "matrix") == "frequency":
+            out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Frekans_Tablosu.docx")
+            fdata = self.engine.build_frequency_data(
+                f_mode=getattr(self, "_freq_f_mode", "participants"),
+                include_ungrouped=getattr(self, "_freq_include_ungrouped", False),
+                split_field=getattr(self, "_freq_split_field", ""),
+                ungrouped_label=self.L("Gruplanmamış Kodlar", "Ungrouped Codes", "Ungruppierte Codes"),
+                unspecified_label=self.L("(Belirtilmemiş)", "(Unspecified)", "(Nicht angegeben)"),
+            )
+            cols = getattr(self, "_freq_cols", {"theme": True, "category": True, "code": True, "f": True, "pct": True, "participants": True})
+            note_parts = [self.L(f"n = {fdata['coded_n']} görüşme", f"n = {fdata['coded_n']} interviews", f"n = {fdata['coded_n']} Interviews")]
+            if not fdata["include_ungrouped"] and fdata["ungrouped_count"] > 0:
+                note_parts.append(self.L(
+                    f"Kategoriye atanmamış {fdata['ungrouped_count']} kod tabloya dahil edilmemiştir.",
+                    f"{fdata['ungrouped_count']} ungrouped code(s) excluded from table.",
+                    f"{fdata['ungrouped_count']} nicht gruppierte(r) Code(s) ausgeschlossen.",
+                ))
+            note_text = self.L("Not: ", "Note: ", "Hinweis: ") + " ".join(note_parts)
+            if getattr(self, "_freq_layout", "per_theme") == "single":
+                all_rows = [r for tt in fdata["theme_tables"] for r in tt["rows"]]
+                self._write_apa_freq_table_docx(
+                    doc,
+                    self.L("Tablo 1. Temalar, kategoriler ve kodlar", "Table 1. Themes, categories and codes", "Tabelle 1. Themen, Kategorien und Codes"),
+                    all_rows, note_text, cols, fdata["split_vals"],
+                )
+            else:
+                for idx, tt in enumerate(fdata["theme_tables"], 1):
+                    self._write_apa_freq_table_docx(
+                        doc,
+                        self.L(
+                            f"Tablo {idx}. {tt['theme_name']} temasına ilişkin kategori ve kodlar",
+                            f"Table {idx}. Categories and codes for theme {tt['theme_name']}",
+                            f"Tabelle {idx}. Kategorien und Codes zu {tt['theme_name']}",
+                        ),
+                        tt["rows"], note_text, cols, fdata["split_vals"],
+                    )
+
         elif key == "matrix":
             out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Matrix.docx")
             tree, col_specs, rows, total_p = self._build_matrix_rows_and_cols()
@@ -1940,27 +3283,68 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         else:  # findings
             out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Findings_Skeleton.docx")
-            opts = getattr(self, "_findings_opts", (4, 3, True, True, []))
-            st_sec, mq, show_codes, include_app, pfs = opts
+            opts = getattr(self, "_findings_opts", (4, 3, True, True, [], getattr(self, "_findings_freq_tables", True)))
+            if len(opts) == 5:
+                st_sec, mq, show_codes, include_app, pfs = opts
+                inc_freq = getattr(self, "_findings_freq_tables", True)
+            else:
+                st_sec, mq, show_codes, include_app, pfs, inc_freq = opts
             tree, ind, total_p, _p_meta, _pick_quotes = self._build_findings_data(st_sec, mq, show_codes, include_app, pfs)
+            fdata = self.engine.build_frequency_data(
+                f_mode=getattr(self, "_freq_f_mode", "participants"),
+                include_ungrouped=False,
+                split_field="",
+                ungrouped_label=self.L("Gruplanmamış Kodlar", "Ungrouped Codes", "Ungruppierte Codes"),
+                unspecified_label=self.L("(Belirtilmemiş)", "(Unspecified)", "(Nicht angegeben)"),
+            ) if inc_freq else None
+            ft_by_tid = {tt["theme_id"]: tt for tt in (fdata["theme_tables"] if fdata else [])}
+            coded_f = len(tree["coll"]["coded_files"])
+            total_f = len(self.mgr.data.get("interviews", []))
+            single_file_mode = (coded_f <= 1)
+            miss_def_lbl = self.L("tanım eksik", "definition missing", "Definition fehlt")
+            if single_file_mode:
+                p_note = doc.add_paragraph()
+                r_note = p_note.add_run(self.L(
+                    f"ℹ Not: Yalnızca {coded_f}/{total_f} görüşme kodlandı (tek katılımcı etiketi uygulanmadı).",
+                    f"ℹ Note: Only {coded_f}/{total_f} interview(s) coded (single-participant tags omitted).",
+                    f"ℹ Hinweis: Nur {coded_f}/{total_f} Interview(s) codiert.",
+                ))
+                r_note.italic = True
+            tbl_counter = 1
             for t_i, tn in enumerate(tree["themes"]):
                 t_num = st_sec + t_i
-                t_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else ""
+                t_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else "")
                 doc.add_heading(f"{t_num}. {tn['name']}{t_tag}", level=1)
+                if inc_freq and tn["id"] in ft_by_tid and ft_by_tid[tn["id"]]["rows"]:
+                    tt = ft_by_tid[tn["id"]]
+                    note_txt = self.L(f"Not: n = {fdata['coded_n']} görüşme", f"Note: n = {fdata['coded_n']} interviews", f"Hinweis: n = {fdata['coded_n']} Interviews")
+                    self._write_apa_freq_table_docx(
+                        doc,
+                        self.L(
+                            f"Tablo {tbl_counter}. {tn['name']} temasına ilişkin kategori ve kodlar",
+                            f"Table {tbl_counter}. Categories and codes for theme {tn['name']}",
+                            f"Tabelle {tbl_counter}. Kategorien und Codes zu {tn['name']}",
+                        ),
+                        tt["rows"],
+                        note_txt,
+                        {"theme": True, "category": True, "code": True, "f": True, "pct": True, "participants": True},
+                        [],
+                    )
+                    tbl_counter += 1
                 pc_t = doc.add_paragraph()
                 rc_t = pc_t.add_run(self.L("[Araştırmacı yorumu]", "[Researcher commentary]", "[Kommentar]"))
                 rc_t.italic = True
                 for k_i, kn in enumerate(tn["categories"], 1):
-                    k_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else ""
+                    k_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else "")
                     doc.add_heading(f"{t_num}.{k_i} {kn['name']}{k_tag}", level=2)
                     for cn in kn["codes"]:
-                        c_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else ""
+                        c_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else "")
                         if show_codes:
                             pc_d = doc.add_paragraph()
                             rc_b = pc_d.add_run(f"{cn['name']}{c_tag} ({cn['participants']}/{total_p} · {cn['blocks']})")
                             rc_b.bold = True
-                            if cn["definition"]:
-                                pc_d.add_run(f": {cn['definition']}")
+                            d_val = str(cn.get("definition", "") or "").strip() or miss_def_lbl
+                            pc_d.add_run(f": {d_val}")
                         qs, fallback = _pick_quotes(cn["occs"])
                         if fallback and qs:
                             p_fb = doc.add_paragraph()
@@ -1978,15 +3362,18 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     rc_k.italic = True
             if include_app:
                 doc.add_heading(self.L("Ek 1: Gruplanmamış Kodlar", "Appendix 1: Ungrouped Codes", "Anhang 1"), level=1)
-                for cn in tree["ungrouped_codes"]:
-                    p_u = doc.add_paragraph()
-                    p_u.add_run(cn["name"]).bold = True
-                    qs, _ = _pick_quotes(cn["occs"])
-                    for o in qs:
-                        pq = doc.add_paragraph()
-                        pq.paragraph_format.left_indent = Inches(0.35)
-                        pq.add_run(f"\"{o['text']}\" ").italic = True
-                        pq.add_run(f"({_p_meta(o['participant'])}, {o['ts']})")
+                if not tree["ungrouped_codes"]:
+                    doc.add_paragraph(self.L("Gruplanmamış kod yok.", "No ungrouped codes.", "Keine ungruppierten Codes."))
+                else:
+                    for cn in tree["ungrouped_codes"]:
+                        p_u = doc.add_paragraph()
+                        p_u.add_run(cn["name"]).bold = True
+                        qs, _ = _pick_quotes(cn["occs"])
+                        for o in qs:
+                            pq = doc.add_paragraph()
+                            pq.paragraph_format.left_indent = Inches(0.35)
+                            pq.add_run(f"\"{o['text']}\" ").italic = True
+                            pq.add_run(f"({_p_meta(o['participant'])}, {o['ts']})")
                 doc.add_heading(self.L("Ek 2: Kod Kitabı", "Appendix 2: Codebook", "Anhang 2: Codebuch"), level=1)
                 tbl = doc.add_table(rows=1, cols=3)
                 tbl.style = "Table Grid"
@@ -1996,7 +3383,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 for _, cobj in sorted(ind["codes"].items(), key=lambda kv: kv[1]["name"].lower()):
                     r = tbl.add_row().cells
                     r[0].text = cobj["name"]
-                    r[1].text = cobj.get("definition", "")
+                    r[1].text = str(cobj.get("definition", "") or "").strip() or miss_def_lbl
                     r[2].text = f"{cobj.get('inclusion', '')} / {cobj.get('exclusion', '')}".strip(" /")
 
         doc.save(out_path)
@@ -2015,6 +3402,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             "workshop": f"{proj_name}_Kod_Atolyesi.xlsx",
             "codebook": f"{proj_name}_Codebook.xlsx",
             "audit": f"{proj_name}_Consistency_Audit.xlsx",
+            "intercoder": f"{proj_name}_Kodlayici_Uyumu.xlsx",
             "hierarchy": f"{proj_name}_Theme_Hierarchy.xlsx",
             "matrix": f"{proj_name}_Matrix.xlsx",
             "findings": f"{proj_name}_Findings_Skeleton.xlsx",
@@ -2047,7 +3435,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 th_obj = ind["themes"].get(cat_obj.get("theme_id"), {}) if cat_obj.get("theme_id") else {}
                 occs = [o for o in coll["occ_by_code"].get(cid, []) if o.get("role") != "interviewer"]
                 ex_set = set(cobj.get("example_quote_ids") or [])
-                ex_texts = [f"[{o['participant']} {o['ts']}] {o['text']}" for o in occs if o["seg_id"] in ex_set]
+                ex_texts = [f"[{o['participant']} · {o['ts']}] {o['text']}" for o in occs if o["seg_id"] in ex_set]
                 ws.append([
                     th_obj.get("name", "-"), cat_obj.get("name", "-"), cobj["name"],
                     cobj.get("definition", ""), cobj.get("inclusion", ""), cobj.get("exclusion", ""),
@@ -2071,6 +3459,15 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             for _, nm, pc, cnt in au["single_p_codes"]:
                 ws.append([self.L("6. Dağılım", "6. Distribution", "6. Verteilung"), "⚠", f"{nm} ({pc}, {cnt})"])
 
+        elif key == "intercoder":
+            ws.title = self.L("Kodlayıcı Uyumu", "Intercoder Agreement", "Intercoder")[:31]
+            rep = self.engine.compute_intercoder_agreement()
+            ws.append([self.L("Toplam Uyum (%)", "Overall Agreement (%)", "Übereinstimmung (%)"), round(rep["pct"], 1), self.L("Satır", "Lines", "Zeilen"), rep["total"], self.L("Birlik", "Agree", "Einig"), rep["agree"], self.L("Ayrılık", "Disagree", "Uneinig"), rep["disagree"]])
+            ws.append([])
+            ws.append([self.L("Kod", "Code", "Code"), self.L("İkisi de", "Both", "Beide"), self.L("Yalnız 1.", "Only 1st", "Nur 1."), self.L("Yalnız 2.", "Only 2nd", "Nur 2."), "%"])
+            for row in rep["per_code"]:
+                ws.append([row["name"], row["both"], row["c1_only"], row["c2_only"], round(row["pct"], 1)])
+
         elif key == "hierarchy":
             ws.title = self.L("Tema Hiyerarşisi", "Theme Hierarchy", "Themen-Hierarchie")[:31]
             tree = self.engine.build_hierarchy_tree()
@@ -2083,6 +3480,39 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                         ws.append([self.L("Kod", "Code", "Code"), f"    {cn['name']}", cn["blocks"], cn["participants"]])
             for cn in tree["ungrouped_codes"]:
                 ws.append([self.L("Gruplanmamış", "Ungrouped", "Ungruppiert"), cn["name"], cn["blocks"], cn["participants"]])
+
+        elif key == "matrix" and getattr(self, "_matrix_view", "matrix") == "frequency":
+            out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Frekans_Tablosu.xlsx")
+            ws.title = self.L("Frekans Tablosu", "Frequency Table", "Häufigkeitstabelle")[:31]
+            fdata = self.engine.build_frequency_data(
+                f_mode=getattr(self, "_freq_f_mode", "participants"),
+                include_ungrouped=getattr(self, "_freq_include_ungrouped", False),
+                split_field=getattr(self, "_freq_split_field", ""),
+                ungrouped_label=self.L("Gruplanmamış Kodlar", "Ungrouped Codes", "Ungruppierte Codes"),
+                unspecified_label=self.L("(Belirtilmemiş)", "(Unspecified)", "(Nicht angegeben)"),
+            )
+            split_vals = fdata["split_vals"]
+            hdr = [self.L("Tema", "Theme", "Thema"), self.L("Kategori", "Category", "Kategorie"), self.L("Kod", "Code", "Code")]
+            if split_vals:
+                for pv in split_vals:
+                    hdr.append(f"{pv} f")
+                hdr.append(self.L("Toplam f", "Total f", "Gesamt f"))
+            else:
+                hdr.append("f")
+            hdr.extend(["%", self.L("Katılımcılar", "Participants", "Teilnehmer")])
+            ws.append(hdr)
+            for tt in fdata["theme_tables"]:
+                for r in tt["rows"]:
+                    row_vals = [r["theme"], r["category"], r["code"]]
+                    if split_vals:
+                        for pv in split_vals:
+                            row_vals.append(int(r["split_counts"].get(pv, 0)))
+                        row_vals.append(int(r["f"]))
+                    else:
+                        row_vals.append(int(r["f"]))
+                    row_vals.append(float(r["pct"]))
+                    row_vals.append(r["participants_str"] or "-")
+                    ws.append(row_vals)
 
         else:  # matrix or findings summary table
             ws.title = self.L("Matris", "Matrix", "Matrix")
