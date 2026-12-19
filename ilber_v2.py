@@ -550,6 +550,7 @@ class ILBERTechV2(ctk.CTk):
             "sub_pos": "Bottom",
             "def_lang": "English",
         }
+        self._load_ui_prefs()
 
         self.license_mgr = SupabaseLicenseManager()
         if self.license_mgr.try_auto_login(sync_cloud=False):
@@ -557,6 +558,44 @@ class ILBERTechV2(ctk.CTk):
             threading.Thread(target=self._bg_sync_license_on_startup, daemon=True).start()
         else:
             self._init_login()
+
+    def _get_ui_prefs_path(self):
+        return os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "user_ui_prefs.json")
+
+    def _load_ui_prefs(self):
+        try:
+            p = self._get_ui_prefs_path()
+            if not os.path.exists(p):
+                return
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if data.get("ui_lang") in ("en", "tr", "de"):
+                    self.ui_lang = data["ui_lang"]
+                tname = data.get("active_theme_name")
+                if tname and tname in self._get_theme_defs():
+                    self.active_theme_name = tname
+                us = data.get("user_settings")
+                if isinstance(us, dict):
+                    for k in ("sub_size", "sub_style", "sub_pos", "def_lang"):
+                        if k in us:
+                            self.user_settings[k] = us[k]
+        except Exception:
+            pass
+
+    def _save_ui_prefs(self):
+        try:
+            p = self._get_ui_prefs_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            data = {
+                "ui_lang": getattr(self, "ui_lang", "en"),
+                "active_theme_name": getattr(self, "active_theme_name", "1 · Executive Slate"),
+                "user_settings": dict(getattr(self, "user_settings", {})),
+            }
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     def _bg_sync_license_on_startup(self):
         """Non-blocking cloud license & plan sync after the main UI window is already open."""
@@ -1091,31 +1130,6 @@ class ILBERTechV2(ctk.CTk):
                     "tool_ai_rapor": ("FIELD", "#D97706", "#FEF3C7", "#B45309"),
                 },
             },
-            "2 · Obsidian Dark": {
-                "sidebar_bg": "#070A12",
-                "sidebar_card": "#111827",
-                "sidebar_active": "#1E293B",
-                "canvas_bg": "#0B0F19",
-                "hero_bg": "#111827",
-                "hero_border": "#1F2937",
-                "hero_pill_bg": "#1E1B4B",
-                "hero_pill_fg": "#818CF8",
-                "hero_title": "#F8FAFC",
-                "hero_sub": "#94A3B8",
-                "wave_cols": ("#6366F1", "#38BDF8", "#10B981"),
-                "card_bg": "#111827",
-                "card_border": "#1F2937",
-                "card_shadow": "#070A12",
-                "card_title": "#F8FAFC",
-                "card_desc": "#94A3B8",
-                "tag_border": "#334155",
-                "axes": {
-                    "tool_ses_kaydet": ("MIC", "#6366F1", "#1E1B4B", "#A5B4FC"),
-                    "tool_ai_ozet": ("DOC", "#0EA5E9", "#0C4A6E", "#7DD3FC"),
-                    "tool_video_cevir": ("GLOBE", "#10B981", "#064E3B", "#6EE7B7"),
-                    "tool_ai_rapor": ("FIELD", "#F59E0B", "#451A03", "#FCD34D"),
-                },
-            },
             "3 · Swiss Minimal": {
                 "sidebar_bg": "#18181B",
                 "sidebar_card": "#27272A",
@@ -1145,19 +1159,19 @@ class ILBERTechV2(ctk.CTk):
                 "sidebar_bg": "#071C19",
                 "sidebar_card": "#0D2E2A",
                 "sidebar_active": "#134E4A",
-                "canvas_bg": "#F0F7F6",
-                "hero_bg": "#FFFFFF",
+                "canvas_bg": "#D8ECE9",
+                "hero_bg": "#F8FDFC",
                 "hero_border": "#99F6E4",
                 "hero_pill_bg": "#CCFBF1",
                 "hero_pill_fg": "#0F766E",
                 "hero_title": "#042F2E",
                 "hero_sub": "#334155",
                 "wave_cols": ("#0D9488", "#0284C7", "#059669"),
-                "card_bg": "#FFFFFF",
-                "card_border": "#CBD5E1",
-                "card_shadow": "#D1E2DF",
-                "card_title": "#0F172A",
-                "card_desc": "#475569",
+                "card_bg": "#F8FDFC",
+                "card_border": "#99F6E4",
+                "card_shadow": "#CCFBF1",
+                "card_title": "#042F2E",
+                "card_desc": "#334155",
                 "tag_border": "#99F6E4",
                 "axes": {
                     "tool_ses_kaydet": ("MIC", "#0D9488", "#F0FDFA", "#0F766E"),
@@ -1170,7 +1184,7 @@ class ILBERTechV2(ctk.CTk):
                 "sidebar_bg": "#0A1120",
                 "sidebar_card": "#152036",
                 "sidebar_active": "#1E2D4A",
-                "canvas_bg": "#F8F7F4",
+                "canvas_bg": "#0B1120",
                 "hero_bg": "#0F172A",
                 "hero_border": "#B45309",
                 "hero_pill_bg": "#292018",
@@ -1178,12 +1192,12 @@ class ILBERTechV2(ctk.CTk):
                 "hero_title": "#FFFFFF",
                 "hero_sub": "#CBD5E1",
                 "wave_cols": ("#F59E0B", "#D97706", "#38BDF8"),
-                "card_bg": "#FFFFFF",
-                "card_border": "#E2DDD5",
-                "card_shadow": "#E5E0D8",
-                "card_title": "#0F172A",
-                "card_desc": "#475569",
-                "tag_border": "#E2DDD5",
+                "card_bg": "#152036",
+                "card_border": "#B45309",
+                "card_shadow": "#0F172A",
+                "card_title": "#FFFFFF",
+                "card_desc": "#CBD5E1",
+                "tag_border": "#B45309",
                 "axes": {
                     "tool_ses_kaydet": ("MIC", "#1E3A8A", "#EFF6FF", "#1E3A8A"),
                     "tool_ai_ozet": ("DOC", "#B45309", "#FEF3C7", "#92400E"),
@@ -1191,7 +1205,83 @@ class ILBERTechV2(ctk.CTk):
                     "tool_ai_rapor": ("FIELD", "#7C2D12", "#FFEDD5", "#7C2D12"),
                 },
             },
+            "6 · Warm Sand": {
+                "sidebar_bg": "#1C1917",
+                "sidebar_card": "#292524",
+                "sidebar_active": "#3F3A36",
+                "canvas_bg": "#EBE6DF",
+                "hero_bg": "#F7F4EE",
+                "hero_border": "#DCD5CA",
+                "hero_pill_bg": "#292524",
+                "hero_pill_fg": "#FAF8F4",
+                "hero_title": "#1C1917",
+                "hero_sub": "#78716C",
+                "wave_cols": ("#292524", "#78716C", "#A8A29E"),
+                "card_bg": "#FAF8F4",
+                "card_border": "#DCD5CA",
+                "card_shadow": "#E2DDD4",
+                "card_title": "#1C1917",
+                "card_desc": "#78716C",
+                "tag_border": "#D6CFC4",
+                "axes": {
+                    "tool_ses_kaydet": ("MIC", "#292524", "#EFECE6", "#292524"),
+                    "tool_ai_ozet": ("DOC", "#44403C", "#EFECE6", "#44403C"),
+                    "tool_video_cevir": ("GLOBE", "#292524", "#EFECE6", "#292524"),
+                    "tool_ai_rapor": ("FIELD", "#57534E", "#EFECE6", "#57534E"),
+                },
+            },
         }
+
+    def _get_frosted_cfg(self, theme_name: str) -> dict:
+        """Unified frosted-glass, wallpaper, button, dock, and sidebar styling for all 6 themes."""
+        cfg_map = {
+            "1 · Executive Slate": {
+                "bg_file": "", "c_bg": "#E2E8F0",
+                "tint": (255, 255, 255, 245), "edge": (203, 213, 225, 255),
+                "pill_bg": "#0F172A", "pill_fg": "#F8FAFC", "title_fg": "#0F172A", "sub_fg": "#475569",
+                "btn_bg": "#0F172A", "btn_fg": "#FFFFFF", "rec_tag": "#1E3A8A",
+                "dock_bg": "#F1F5F9", "dock_out": "#CBD5E1", "dock_act_bg": "#FFFFFF", "dock_act_fg": "#0F172A", "dock_inact_fg": "#475569",
+                "sb_btn_bg": "#2563EB", "sb_btn_hov": "#1D4ED8", "sb_btn_fg": "#FFFFFF",
+                "sb_acc": "#60A5FA", "sb_border": "#1E293B", "sb_hov": "#1E293B", "sb_email": "#94A3B8", "sb_sign_fg": "#CBD5E1",
+            },
+            "3 · Swiss Minimal": {
+                "bg_file": "", "c_bg": "#E4E4E7",
+                "tint": (255, 255, 255, 255), "edge": (212, 212, 216, 255),
+                "pill_bg": "#18181B", "pill_fg": "#FAFAFA", "title_fg": "#09090B", "sub_fg": "#52525B",
+                "btn_bg": "#18181B", "btn_fg": "#FAFAFA", "rec_tag": "#18181B",
+                "dock_bg": "#F4F4F5", "dock_out": "#D4D4D8", "dock_act_bg": "#FFFFFF", "dock_act_fg": "#09090B", "dock_inact_fg": "#52525B",
+                "sb_btn_bg": "#FAFAFA", "sb_btn_hov": "#E4E4E7", "sb_btn_fg": "#09090B",
+                "sb_acc": "#E4E4E7", "sb_border": "#3F3F46", "sb_hov": "#3F3F46", "sb_email": "#A1A1AA", "sb_sign_fg": "#D4D4D8",
+            },
+            "4 · Nordic Emerald": {
+                "bg_file": "", "c_bg": "#D8ECE9",
+                "tint": (248, 253, 252, 255), "edge": (153, 246, 228, 255),
+                "pill_bg": "#0F766E", "pill_fg": "#F0FDFA", "title_fg": "#042F2E", "sub_fg": "#334155",
+                "btn_bg": "#0F766E", "btn_fg": "#FFFFFF", "rec_tag": "#0F766E",
+                "dock_bg": "#CCFBF1", "dock_out": "#99F6E4", "dock_act_bg": "#FFFFFF", "dock_act_fg": "#042F2E", "dock_inact_fg": "#0F766E",
+                "sb_btn_bg": "#0D9488", "sb_btn_hov": "#0F766E", "sb_btn_fg": "#FFFFFF",
+                "sb_acc": "#5EEAD4", "sb_border": "#134E4A", "sb_hov": "#134E4A", "sb_email": "#94A3B8", "sb_sign_fg": "#CBD5E1",
+            },
+            "5 · Royal Gold LEX": {
+                "bg_file": "", "c_bg": "#0B1120",
+                "tint": (21, 32, 54, 255), "edge": (180, 83, 9, 255),
+                "pill_bg": "#292018", "pill_fg": "#F59E0B", "title_fg": "#FFFFFF", "sub_fg": "#CBD5E1",
+                "btn_bg": "#B45309", "btn_fg": "#FFFFFF", "rec_tag": "#F59E0B",
+                "dock_bg": "#0F172A", "dock_out": "#B45309", "dock_act_bg": "#1E2D4A", "dock_act_fg": "#F59E0B", "dock_inact_fg": "#CBD5E1",
+                "sb_btn_bg": "#B45309", "sb_btn_hov": "#92400E", "sb_btn_fg": "#FFFFFF",
+                "sb_acc": "#F59E0B", "sb_border": "#B45309", "sb_hov": "#1E2D4A", "sb_email": "#94A3B8", "sb_sign_fg": "#CBD5E1",
+            },
+            "6 · Warm Sand": {
+                "bg_file": "", "c_bg": "#E7E1D7",
+                "tint": (250, 248, 244, 255), "edge": (214, 207, 196, 255),
+                "pill_bg": "#292524", "pill_fg": "#FAF8F4", "title_fg": "#1C1917", "sub_fg": "#57534E",
+                "btn_bg": "#292524", "btn_fg": "#FAF8F4", "rec_tag": "#78716C",
+                "dock_bg": "#EFECE6", "dock_out": "#E2DDD4", "dock_act_bg": "#FAF8F4", "dock_act_fg": "#1C1917", "dock_inact_fg": "#57534E",
+                "sb_btn_bg": "#FAF8F4", "sb_btn_hov": "#E7E2D8", "sb_btn_fg": "#1C1917",
+                "sb_acc": "#FAF8F4", "sb_border": "#44403C", "sb_hov": "#3F3A36", "sb_email": "#A8A29E", "sb_sign_fg": "#D6CFC4",
+            },
+        }
+        return cfg_map.get(theme_name, cfg_map["1 · Executive Slate"])
 
     def _make_vector_module_icon(self, kind, bg_hex, fg_hex="#FFFFFF", size=50):
         """Render a 4x supersampled anti-aliased vector icon (replacing cartoonish system emojis)."""
@@ -1233,10 +1323,10 @@ class ILBERTechV2(ctk.CTk):
         return ctk.CTkImage(light_image=pil_res, dark_image=pil_res, size=(size, size))
 
     def _build_dashboard(self):
-        if not hasattr(self, "active_theme_name"):
-            self.active_theme_name = "1 · Executive Slate"
         themes = self._get_theme_defs()
-        th = themes.get(self.active_theme_name, themes["1 · Executive Slate"])
+        if not hasattr(self, "active_theme_name") or self.active_theme_name not in themes:
+            self.active_theme_name = "1 · Executive Slate"
+        th = themes[self.active_theme_name]
 
         self.configure(fg_color=th["canvas_bg"])
 
@@ -1323,6 +1413,7 @@ class ILBERTechV2(ctk.CTk):
             saved_ctx = getattr(self, "video_context", "")
             saved_hist = list(getattr(self, "chat_history", []))
             self.ui_lang = new_l
+            self._save_ui_prefs()
             for widget in self.winfo_children():
                 widget.destroy()
             self.pages.clear()
@@ -1338,6 +1429,7 @@ class ILBERTechV2(ctk.CTk):
             if getattr(self, "active_theme_name", "") == choice:
                 return
             self.active_theme_name = choice
+            self._save_ui_prefs()
             prev_page = getattr(self, "current_page", "home")
             for widget in self.winfo_children():
                 widget.destroy()
@@ -1348,6 +1440,7 @@ class ILBERTechV2(ctk.CTk):
             if prev_page in self.pages:
                 self.show_page(prev_page)
 
+        fcfg = self._get_frosted_cfg(self.active_theme_name)
         lang_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         lang_frame.pack(side="bottom", fill="x", pady=(4, 14), padx=14)
         rev_map = {"en": "🇬🇧 English", "tr": "🇹🇷 Türkçe", "de": "🇩🇪 Deutsch"}
@@ -1358,7 +1451,8 @@ class ILBERTechV2(ctk.CTk):
             fg_color=th["sidebar_active"],
             text_color="#FFFFFF",
             button_color=th["sidebar_active"],
-            button_hover_color="#334155",
+            button_hover_color=fcfg["sb_hov"],
+            corner_radius=10,
             font=ctk.CTkFont(family="Segoe UI", size=12),
             height=30,
         )
@@ -1370,9 +1464,10 @@ class ILBERTechV2(ctk.CTk):
             values=list(themes.keys()),
             command=change_ui_theme,
             fg_color=th["sidebar_card"],
-            text_color="#38BDF8",
+            text_color=fcfg["sb_acc"],
             button_color=th["sidebar_card"],
-            button_hover_color="#334155",
+            button_hover_color=fcfg["sb_hov"],
+            corner_radius=10,
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             height=30,
         )
@@ -1380,14 +1475,20 @@ class ILBERTechV2(ctk.CTk):
         theme_opt.pack(fill="x")
 
         # Sidebar Account & Package Status Box
-        lic_box = ctk.CTkFrame(self.sidebar, fg_color=th["sidebar_card"], corner_radius=12, border_width=1, border_color="#334155")
+        lic_box = ctk.CTkFrame(
+            self.sidebar,
+            fg_color=th["sidebar_card"],
+            corner_radius=14,
+            border_width=1,
+            border_color=fcfg["sb_border"],
+        )
         lic_box.pack(side="bottom", fill="x", padx=14, pady=(4, 4))
 
         self.sidebar_email_lbl = ctk.CTkLabel(
             lic_box,
             text=self.license_mgr.session.get("email") or "deneme@ilbertech.com",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color="#94A3B8",
+            text_color=fcfg["sb_email"],
         )
         self.sidebar_email_lbl.pack(anchor="w", padx=12, pady=(8, 0))
 
@@ -1395,7 +1496,7 @@ class ILBERTechV2(ctk.CTk):
             lic_box,
             text=self.license_mgr.get_plan_display_name(self.ui_lang),
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color="#38BDF8",
+            text_color=fcfg["sb_acc"],
             wraplength=195,
             justify="left",
         )
@@ -1403,10 +1504,12 @@ class ILBERTechV2(ctk.CTk):
 
         ctk.CTkButton(
             lic_box,
-            text=self.L("💎 Paketler & Yükselt", "💎 Packages & Upgrade", "💎 Pakete & Upgrade"),
+            text=self.L("Paketler & Yükselt", "Packages & Upgrade", "Pakete & Upgrade"),
             height=32,
-            fg_color="#2563EB",
-            hover_color="#1D4ED8",
+            corner_radius=10,
+            fg_color=fcfg["sb_btn_bg"],
+            hover_color=fcfg["sb_btn_hov"],
+            text_color=fcfg["sb_btn_fg"],
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             command=lambda: self.open_package_upgrade_modal(),
         ).pack(fill="x", padx=10, pady=(0, 5))
@@ -1417,11 +1520,12 @@ class ILBERTechV2(ctk.CTk):
 
         ctk.CTkButton(
             lic_box,
-            text=self.L("🚪 Oturumu Kapat", "🚪 Sign Out", "🚪 Abmelden"),
+            text=self.L("Oturumu Kapat", "Sign Out", "Abmelden"),
             height=28,
+            corner_radius=8,
             fg_color="transparent",
-            text_color="#CBD5E1",
-            hover_color="#334155",
+            text_color=fcfg["sb_sign_fg"],
+            hover_color=fcfg["sb_hov"],
             font=ctk.CTkFont(family="Segoe UI", size=11),
             command=do_logout,
         ).pack(fill="x", padx=10, pady=(0, 8))
@@ -1430,16 +1534,71 @@ class ILBERTechV2(ctk.CTk):
         self.main_area = ctk.CTkFrame(self, fg_color=th["canvas_bg"])
         self.main_area.pack(side="left", fill="both", expand=True)
 
-        self.pages["home"] = ctk.CTkScrollableFrame(self.main_area, fg_color="#F8FAFC")
+        self._bg_label = None
+        self._warm_bg_src = None
+        bg_fname = fcfg["bg_file"]
+        if bg_fname:
+            bg_candidates = [
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), bg_fname),
+                os.path.join(getattr(sys, "_MEIPASS", ""), bg_fname) if getattr(sys, "_MEIPASS", "") else "",
+            ]
+            bg_path = next((p for p in bg_candidates if p and os.path.isfile(p)), None)
+            if bg_path:
+                try:
+                    self._warm_bg_src = Image.open(bg_path).convert("RGB")
+                    self._bg_label = ctk.CTkLabel(self.main_area, text="")
+                    self._bg_label.place(x=0, y=0, relwidth=1, relheight=1)
+                    self._bg_resize_job = None
+                    self._bg_last_size = (0, 0)
+
+                    def _do_resize():
+                        if not self._bg_label or not self._bg_label.winfo_exists():
+                            return
+                        w = self.main_area.winfo_width()
+                        h = self.main_area.winfo_height()
+                        if w < 50 or h < 50 or (w, h) == self._bg_last_size:
+                            return
+                        self._bg_last_size = (w, h)
+                        sw, sh = self._warm_bg_src.size
+                        scale = max(w / sw, h / sh)
+                        nw, nh = max(1, int(sw * scale)), max(1, int(sh * scale))
+                        resized = self._warm_bg_src.resize((nw, nh), Image.Resampling.BILINEAR)
+                        left = max(0, (nw - w) // 2)
+                        top = max(0, (nh - h) // 2)
+                        cropped = resized.crop((left, top, left + w, top + h))
+                        cimg = ctk.CTkImage(light_image=cropped, dark_image=cropped, size=(w, h))
+                        self._bg_label.configure(image=cimg)
+                        self._bg_label._img_ref = cimg
+                        self._bg_label.lift()
+                        cur_p = self.pages.get(getattr(self, "current_page", "home"))
+                        if cur_p is not None:
+                            getattr(cur_p, "_parent_frame", cur_p).lift()
+
+                    def _on_bg_resize(_ev=None):
+                        if self._bg_resize_job is not None:
+                            try:
+                                self.after_cancel(self._bg_resize_job)
+                            except Exception:
+                                pass
+                        self._bg_resize_job = self.after(60, _do_resize)
+
+                    self.main_area.bind("<Configure>", _on_bg_resize)
+                    self.after(80, _do_resize)
+                except Exception:
+                    self._bg_label = None
+
+        page_bg = th["canvas_bg"]
+        page_rad = 18 if getattr(self, "_bg_label", None) is not None else 0
+        self.pages["home"] = ctk.CTkFrame(self.main_area, fg_color=page_bg, corner_radius=0)
         self._build_home()
 
-        self.pages["files"] = ctk.CTkFrame(self.main_area, fg_color="#F8FAFC")
+        self.pages["files"] = ctk.CTkFrame(self.main_area, fg_color=page_bg, corner_radius=page_rad)
         self._build_files()
 
-        self.pages["history"] = ctk.CTkFrame(self.main_area, fg_color="#F8FAFC")
+        self.pages["history"] = ctk.CTkFrame(self.main_area, fg_color=page_bg, corner_radius=page_rad)
         self._build_history()
 
-        self.pages["settings"] = ctk.CTkFrame(self.main_area, fg_color="#F8FAFC")
+        self.pages["settings"] = ctk.CTkFrame(self.main_area, fg_color=page_bg, corner_radius=page_rad)
         self._build_settings()
 
         # Build the 4 core segment pages (MIC, EDU [Format-Preserving Document Translator], GLOBE, FIELD)
@@ -1459,11 +1618,12 @@ class ILBERTechV2(ctk.CTk):
         header.pack(fill="x", padx=40, pady=(40, 20))
         ctk.CTkLabel(header, text=self.t("title_settings"), font=ctk.CTkFont(family="Segoe UI", size=28, weight="bold"), text_color="#111827").pack(side="left")
 
-        scroll = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        scroll = ctk.CTkScrollableFrame(parent, fg_color=self._get_theme_defs().get(getattr(self, "active_theme_name", "1 · Executive Slate"), {}).get("canvas_bg", "transparent"), corner_radius=0)
         scroll.pack(fill="both", expand=True, padx=40)
 
         def save_setting(key, val):
             self.user_settings[key] = val
+            self._save_ui_prefs()
 
         card1 = ctk.CTkFrame(scroll, fg_color="#FFFFFF", border_width=1, border_color="#E2E8F0", corner_radius=16)
         card1.pack(fill="x", pady=10)
@@ -1495,19 +1655,29 @@ class ILBERTechV2(ctk.CTk):
 
         style_btns = []
 
+        tname = getattr(self, "active_theme_name", "1 · Executive Slate")
+        th = self._get_theme_defs().get(tname, {})
+        fcfg = self._get_frosted_cfg(tname)
+        s_act_bg = fcfg.get("btn_bg", "#0F766E")
+        s_act_hov = fcfg.get("sb_btn_hov", "#115E59")
+        s_act_fg = fcfg.get("btn_fg", "#FFFFFF")
+        s_inact_bg = th.get("canvas_bg", "#F8FAFC")
+        s_inact_bd = th.get("card_border", "#E2E8F0")
+        s_inact_fg = th.get("card_desc", "#475569")
+
         def select_style(btn_obj, s_name):
             save_setting("sub_style", s_name)
             for b in style_btns:
-                b.configure(fg_color="#F8FAFC", border_color="#E2E8F0", text_color="#475569")
-            btn_obj.configure(fg_color="#00BCD4", border_color="#00838F", text_color="#FFFFFF")
+                b.configure(fg_color=s_inact_bg, border_color=s_inact_bd, text_color=s_inact_fg, hover_color=s_inact_bd)
+            btn_obj.configure(fg_color=s_act_bg, border_color=s_act_bg, text_color=s_act_fg, hover_color=s_act_hov)
 
         styles = [("Classic White", "style_classic"), ("Yellow Outlined", "style_yellow"), ("Black Box", "style_black")]
         for internal_name, ui_key in styles:
             b = ctk.CTkButton(style_frame, text=self.t(ui_key), height=45, corner_radius=8, font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"))
             if internal_name == self.user_settings["sub_style"]:
-                b.configure(fg_color="#00BCD4", border_color="#00838F", text_color="#FFFFFF", border_width=1)
+                b.configure(fg_color=s_act_bg, border_color=s_act_bg, text_color=s_act_fg, hover_color=s_act_hov, border_width=1)
             else:
-                b.configure(fg_color="#F8FAFC", border_color="#E2E8F0", text_color="#475569", border_width=1)
+                b.configure(fg_color=s_inact_bg, border_color=s_inact_bd, text_color=s_inact_fg, hover_color=s_inact_bd, border_width=1)
             b.configure(command=lambda btn=b, name=internal_name: select_style(btn, name))
             b.pack(side="left", fill="x", expand=True, padx=(0, 10) if internal_name != styles[-1][0] else 0)
             style_btns.append(b)
@@ -1546,7 +1716,18 @@ class ILBERTechV2(ctk.CTk):
                     self._refresh_project_dropdown(m_id)
                 messagebox.showinfo(self.t("succ_title"), self.t("succ_desc"))
 
-        ctk.CTkButton(row4, text=self.t("set_clear_btn"), fg_color="#FEF2F2", text_color="#EF4444", hover_color="#FEE2E2", border_color="#EF4444", border_width=1, font=ctk.CTkFont(family="Segoe UI", weight="bold"), command=clear_workspace).pack(anchor="e")
+        _is_dark_set = (tname == "5 · Royal Gold LEX")
+        ctk.CTkButton(
+            row4,
+            text=self.t("set_clear_btn"),
+            fg_color="#3B181C" if _is_dark_set else "#FEF2F2",
+            text_color="#FCA5A5" if _is_dark_set else "#EF4444",
+            hover_color="#4C1D24" if _is_dark_set else "#FEE2E2",
+            border_color="#EF4444",
+            border_width=1,
+            font=ctk.CTkFont(family="Segoe UI", weight="bold"),
+            command=clear_workspace,
+        ).pack(anchor="e")
 
     def _get_auto_project_label(self):
         return self.L("Otomatik (Dosya Adı)", "Auto (File Name)", "Auto (Dateiname)")
@@ -1585,12 +1766,14 @@ class ILBERTechV2(ctk.CTk):
         raw_custom = str(custom_project_name or "").strip()
         is_auto = (not raw_custom) or raw_custom.startswith(("Otomatik", "Auto"))
         if not is_auto:
-            safe_proj = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", raw_custom).strip().replace(" ", "_")
+            import unicodedata
+            safe_proj = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", unicodedata.normalize("NFC", raw_custom)).strip().replace(" ", "_")
             safe_proj = safe_proj[:60].strip("_") or "Project"
             folder_name = safe_proj
             display_name = raw_custom
         else:
-            safe_base = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", str(base_name or "Project")).strip().replace(" ", "_")
+            import unicodedata
+            safe_base = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", unicodedata.normalize("NFC", str(base_name or "Project"))).strip().replace(" ", "_")
             safe_base = safe_base[:48].strip("_") or "Project"
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             folder_name = f"{safe_base}_{stamp}"
@@ -1791,9 +1974,19 @@ class ILBERTechV2(ctk.CTk):
         os.makedirs(workspace_dir, exist_ok=True)
         projects = self._scan_projects(workspace_dir)
 
+        tname = getattr(self, "active_theme_name", "1 · Executive Slate")
+        th = self._get_theme_defs().get(tname, {})
+        fcfg = self._get_frosted_cfg(tname)
+        is_dark = (tname == "5 · Royal Gold LEX")
+        c_bg = th.get("canvas_bg", "#F8FAFC")
+        card_bg = th.get("card_bg", "#FFFFFF")
+        card_bd = th.get("card_border", "#E2E8F0")
+        title_fg = th.get("card_title", "#111827")
+        desc_fg = th.get("card_desc", "#64748B")
+
         header = ctk.CTkFrame(parent, fg_color="transparent")
         header.pack(fill="x", padx=40, pady=(30, 14))
-        ctk.CTkLabel(header, text=self.t("title_history"), font=ctk.CTkFont(family="Segoe UI", size=28, weight="bold"), text_color="#111827").pack(side="left")
+        ctk.CTkLabel(header, text=self.t("title_history"), font=ctk.CTkFont(family="Segoe UI", size=28, weight="bold"), text_color=title_fg).pack(side="left")
 
         total_projects = len(projects)
         total_files = sum(len(p["files"]) for p in projects)
@@ -1806,17 +1999,18 @@ class ILBERTechV2(ctk.CTk):
             container = ctk.CTkFrame(p_frame, fg_color="transparent", height=90)
             container.pack(side="left", fill="x", expand=True, padx=(0, 16))
             container.pack_propagate(False)
-            shadow = ctk.CTkFrame(container, fg_color=shadow_color, corner_radius=16)
-            shadow.place(relwidth=1, relheight=0.9, y=8)
-            c = ctk.CTkFrame(container, fg_color=bg_glass, border_width=1, border_color="#FFFFFF", corner_radius=16)
+            if not is_dark:
+                shadow = ctk.CTkFrame(container, fg_color=shadow_color, corner_radius=16)
+                shadow.place(relwidth=1, relheight=0.9, y=8)
+            c = ctk.CTkFrame(container, fg_color=card_bg if is_dark else bg_glass, border_width=1, border_color=card_bd if is_dark else "#FFFFFF", corner_radius=16)
             c.place(relwidth=1, relheight=0.9, y=0)
             icon_box = ctk.CTkFrame(c, fg_color=icon_bg, width=40, height=40, corner_radius=12)
             icon_box.pack(side="left", padx=18)
             ctk.CTkLabel(icon_box, text=icon_txt, font=ctk.CTkFont(size=18), text_color="#FFFFFF").place(relx=0.5, rely=0.5, anchor="center")
             tf = ctk.CTkFrame(c, fg_color="transparent")
             tf.pack(side="left", pady=12, fill="both")
-            ctk.CTkLabel(tf, text=val, font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"), text_color="#1E293B").pack(anchor="w")
-            ctk.CTkLabel(tf, text=title, font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#64748B").pack(anchor="w")
+            ctk.CTkLabel(tf, text=val, font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"), text_color=title_fg).pack(anchor="w")
+            ctk.CTkLabel(tf, text=title, font=ctk.CTkFont(family="Segoe UI", size=12), text_color=desc_fg).pack(anchor="w")
 
         make_stat_card(stats_frame, self.L("Toplam Proje", "Total Projects", "Projekte Gesamt"), f"{total_projects}", "📁", "#FFF7E6", "#FDE68A", "#F59E0B")
         make_stat_card(stats_frame, self.L("Üretilen Dosya", "Generated Files", "Erstellte Dateien"), f"{total_files}", "📄", "#EBF3FF", "#BFDBFE", "#2563EB")
@@ -1824,7 +2018,7 @@ class ILBERTechV2(ctk.CTk):
 
         filter_bar = ctk.CTkFrame(parent, fg_color="transparent")
         filter_bar.pack(fill="x", padx=40, pady=(0, 10))
-        ctk.CTkLabel(filter_bar, text=self.t("timeline_title"), font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color="#475569").pack(side="left")
+        ctk.CTkLabel(filter_bar, text=self.t("timeline_title"), font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"), text_color=desc_fg).pack(side="left")
 
         active_sec = getattr(self, "_hist_filter_sec", "ALL")
         sec_colors = {
@@ -1835,7 +2029,7 @@ class ILBERTechV2(ctk.CTk):
             "FIELD": ("#DC2626", "#FEE2E2"),
         }
 
-        scroll = ctk.CTkScrollableFrame(parent, fg_color="#F8FAFC", corner_radius=0)
+        scroll = ctk.CTkScrollableFrame(parent, fg_color=c_bg, corner_radius=0)
         scroll.pack(fill="both", expand=True, padx=40, pady=(0, 20))
 
         def render_history_rows(sec_filter):
@@ -1844,13 +2038,13 @@ class ILBERTechV2(ctk.CTk):
                 w.destroy()
             filtered = [p for p in projects if sec_filter == "ALL" or p["section"] == sec_filter]
             if not filtered:
-                ctk.CTkLabel(scroll, text=self.t("no_history"), text_color="#94A3B8").pack(pady=40)
+                ctk.CTkLabel(scroll, text=self.t("no_history"), text_color=desc_fg).pack(pady=40)
                 return
 
             for proj in filtered[:50]:
                 sec = proj["section"]
                 fg_c, bg_c = sec_colors.get(sec, ("#475569", "#F1F5F9"))
-                row = ctk.CTkFrame(scroll, fg_color="#FFFFFF", border_width=1, border_color="#E2E8F0", corner_radius=12)
+                row = ctk.CTkFrame(scroll, fg_color=card_bg, border_width=1, border_color=card_bd, corner_radius=12)
                 row.pack(fill="x", pady=5, padx=2)
 
                 top_r = ctk.CTkFrame(row, fg_color="transparent")
@@ -1858,46 +2052,52 @@ class ILBERTechV2(ctk.CTk):
 
                 badge = ctk.CTkLabel(top_r, text=f" {sec} ", fg_color=bg_c, text_color=fg_c, corner_radius=8, font=ctk.CTkFont(size=11, weight="bold"), height=24)
                 badge.pack(side="left", padx=(0, 10))
-                ctk.CTkLabel(top_r, text=proj["name"], font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), text_color="#1E293B").pack(side="left")
+                ctk.CTkLabel(top_r, text=proj["name"], font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"), text_color=title_fg).pack(side="left")
 
                 date_str = datetime.datetime.fromtimestamp(proj["mtime"]).strftime("%b %d, %Y · %H:%M")
-                ctk.CTkLabel(top_r, text=date_str, font=ctk.CTkFont(family="Segoe UI", size=12), text_color="#94A3B8").pack(side="right")
+                ctk.CTkLabel(top_r, text=date_str, font=ctk.CTkFont(family="Segoe UI", size=12), text_color=desc_fg).pack(side="right")
 
                 chips_r = ctk.CTkFrame(row, fg_color="transparent")
                 chips_r.pack(fill="x", padx=14, pady=(2, 10))
-                for fp, fn, sz, _mt in proj["files"][:6]:
-                    ext = fn.rsplit(".", 1)[-1].upper() if "." in fn else "FILE"
-                    ico = "🎥" if ext in ("MP4", "MOV", "MKV", "WEBM") else "📝" if ext in ("DOCX", "XLSX", "TXT") else "🎬"
-                    ctk.CTkButton(
-                        chips_r,
-                        text=f"{ico} {fn[:26]}{'...' if len(fn) > 26 else ''}",
-                        height=26,
-                        fg_color="#F1F5F9",
-                        hover_color="#E2E8F0",
-                        text_color="#334155",
-                        font=ctk.CTkFont(size=11),
-                        corner_radius=8,
-                        command=lambda p=fp: open_path_crossplatform(p),
-                    ).pack(side="left", padx=(0, 6), pady=2)
-
                 ctk.CTkButton(
                     chips_r,
                     text=self.L("📂 Klasör", "📂 Folder", "📂 Ordner"),
                     height=26,
-                    width=76,
-                    fg_color="#EFF6FF",
-                    hover_color="#DBEAFE",
-                    text_color="#1D4ED8",
+                    width=82,
+                    fg_color=c_bg if is_dark else "#EFF6FF",
+                    hover_color=card_bd if is_dark else "#DBEAFE",
+                    text_color=title_fg if is_dark else "#1D4ED8",
+                    border_width=1 if is_dark else 0,
+                    border_color=card_bd,
                     font=ctk.CTkFont(size=11, weight="bold"),
                     corner_radius=8,
                     command=lambda d=proj["folder"]: open_path_crossplatform(d),
-                ).pack(side="right", pady=2)
+                ).pack(side="right", padx=(8, 0), pady=2)
+
+                for fp, fn, sz, _mt in proj["files"][:4]:
+                    ext = fn.rsplit(".", 1)[-1].upper() if "." in fn else "FILE"
+                    ico = "🎥" if ext in ("MP4", "MOV", "MKV", "WEBM") else "📝" if ext in ("DOCX", "XLSX", "TXT") else "🎬"
+                    ctk.CTkButton(
+                        chips_r,
+                        text=f"{ico} {fn[:24]}{'...' if len(fn) > 24 else ''}",
+                        height=26,
+                        fg_color=c_bg if is_dark else "#F1F5F9",
+                        hover_color=card_bd if is_dark else "#E2E8F0",
+                        text_color=title_fg if is_dark else "#334155",
+                        font=ctk.CTkFont(size=11),
+                        corner_radius=8,
+                        command=lambda p=fp: open_path_crossplatform(p),
+                    ).pack(side="left", padx=(0, 6), pady=2)
+                if len(proj["files"]) > 4:
+                    ctk.CTkLabel(chips_r, text=f"+{len(proj['files']) - 4}", font=ctk.CTkFont(size=11, weight="bold"), text_color=desc_fg).pack(side="left", padx=4)
 
         btn_refs = {}
         def set_hist_sec(s):
             for k, b in btn_refs.items():
-                fg_c, bg_c = sec_colors.get(k, ("#1E293B", "#E2E8F0"))
-                b.configure(fg_color=fg_c if k == s else "#FFFFFF", text_color="#FFFFFF" if k == s else "#475569")
+                fg_c, _bg_c = sec_colors.get(k, ("#1E293B", "#E2E8F0"))
+                act_bg = fcfg["btn_bg"] if is_dark else fg_c
+                inact_bg = card_bg if is_dark else "#FFFFFF"
+                b.configure(fg_color=act_bg if k == s else inact_bg, text_color="#FFFFFF" if k == s else desc_fg, border_color=act_bg if k == s else card_bd)
             render_history_rows(s)
 
         for sec_k, sec_lbl in [("ALL", self.L("Tümü", "All", "Alle")), ("MIC", "MIC"), ("DOC", "DOC"), ("GLOBE", "GLOBE"), ("FIELD", "FIELD")]:
@@ -1954,11 +2154,17 @@ class ILBERTechV2(ctk.CTk):
         sec_bar = ctk.CTkFrame(parent, fg_color="transparent")
         sec_bar.pack(fill="x", padx=40, pady=(0, 12))
 
+        tname = getattr(self, "active_theme_name", "1 · Executive Slate")
+        th = self._get_theme_defs().get(tname, {})
+        is_dark = (tname == "5 · Royal Gold LEX")
+        c_bg = th.get("canvas_bg", "#F8FAFC")
+        card_bd = th.get("card_border", "#E2E8F0")
+
         sec_defs = [
-            ("MIC", "MIC Projects", "🎙️", "#7C3AED", "#F3E8FF"),
-            ("EDU", "DOC Projects", "🎓", "#0284C7", "#E0F2FE"),
-            ("GLOBE", "GLOBE Projects", "🎬", "#059669", "#D1FAE5"),
-            ("FIELD", "FIELD Projects", "🔬", "#DC2626", "#FEE2E2"),
+            ("MIC", "MIC Projects", "🎙️", "#7C3AED", "#1E1B4B" if is_dark else "#F3E8FF"),
+            ("EDU", "DOC Projects", "🎓", "#0284C7", "#0C4A6E" if is_dark else "#E0F2FE"),
+            ("GLOBE", "GLOBE Projects", "🎬", "#059669", "#064E3B" if is_dark else "#D1FAE5"),
+            ("FIELD", "FIELD Projects", "🔬", "#DC2626", "#3B181C" if is_dark else "#FEE2E2"),
         ]
         selected_sec = {"val": getattr(self, "_proj_selected_sec", "ALL")}
         sec_cards = {}
@@ -1994,10 +2200,12 @@ class ILBERTechV2(ctk.CTk):
             command=self._import_field_project_zip,
         ).pack(side="right", padx=(0, 8))
 
-        scroll = ctk.CTkScrollableFrame(parent, fg_color="#F8FAFC", corner_radius=0)
+        scroll = ctk.CTkScrollableFrame(parent, fg_color=c_bg, corner_radius=0)
         scroll.pack(fill="both", expand=True, padx=40, pady=(0, 20))
 
         def refresh_projects(*args):
+            if not scroll.winfo_exists():
+                return
             cur_sec = selected_sec["val"]
             self._proj_selected_sec = cur_sec
             query = search_box.get().strip().lower()
@@ -2079,7 +2287,8 @@ class ILBERTechV2(ctk.CTk):
                     if not new_n or not new_n.strip():
                         return
                     new_clean = new_n.strip()
-                    safe_new = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", new_clean).strip().replace(" ", "_")
+                    import unicodedata
+                    safe_new = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ ]+", "_", unicodedata.normalize("NFC", new_clean)).strip().replace(" ", "_")
                     safe_new = safe_new[:60].strip("_") or "Project"
                     dest_dir = os.path.join(workspace_dir, "Projects", proj_item["section"], safe_new)
                     try:
@@ -2228,6 +2437,7 @@ class ILBERTechV2(ctk.CTk):
                     for fp, fn, sz, _mt in p["files"]:
                         _render_file_row(card, fp, fn, sz)
                 ctk.CTkFrame(card, fg_color="transparent", height=6).pack()
+            self._apply_theme_to_tree(scroll)
 
         for idx_s, (sk, title, ico, accent, bg_tint) in enumerate(sec_defs):
             sec_projs = [p for p in projects if p["section"] == sk]
@@ -2272,6 +2482,228 @@ class ILBERTechV2(ctk.CTk):
         search_box.bind("<KeyRelease>", refresh_projects)
         self.after(150, refresh_projects)
 
+    def _build_home_warm_sand(self, parent, th):
+        """Render Home with genuine pre-composited frosted-glass cards over the active theme wallpaper."""
+        import tkinter as tk
+        from PIL import ImageDraw, ImageFilter, ImageTk
+
+        fcfg = self._get_frosted_cfg(getattr(self, "active_theme_name", "1 · Executive Slate"))
+        c_bg = fcfg["c_bg"]
+        tint_rgba = fcfg["tint"]
+        edge_rgba = fcfg["edge"]
+        pill_bg = fcfg["pill_bg"]
+        pill_fg = fcfg["pill_fg"]
+        title_fg = fcfg["title_fg"]
+        sub_fg = fcfg["sub_fg"]
+        btn_bg = fcfg["btn_bg"]
+        btn_fg = fcfg["btn_fg"]
+        dock_bg = fcfg["dock_bg"]
+        dock_out = fcfg["dock_out"]
+        dock_act_bg = fcfg["dock_act_bg"]
+        dock_act_fg = fcfg["dock_act_fg"]
+        dock_inact_fg = fcfg["dock_inact_fg"]
+
+        hc = tk.Canvas(parent, bg=c_bg, highlightthickness=0)
+        hc.pack(fill="both", expand=True)
+
+        cards_spec = [
+            (self.t("c1_t"), self.t("c1_d"), "tool_ses_kaydet"),
+            (self.t("c2_t"), self.t("c2_d"), "tool_ai_ozet"),
+            (self.t("c3_t"), self.t("c3_d"), "tool_video_cevir"),
+            (self.t("c4_t"), self.t("c4_d"), "tool_ai_rapor"),
+        ]
+
+        ws_dir = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace")
+        recent_projs = self._scan_projects(ws_dir)[:3]
+        today_d = datetime.date.today()
+
+        # Pre-render 4 small crisp monochrome icons
+        icon_cache = {}
+        for _, _, pid in cards_spec:
+            unlocked = self.license_mgr.is_module_unlocked(pid)
+            v_kind, acc_col, _, _ = th["axes"].get(pid, ("MIC", "#292524", "#EFECE6", "#292524"))
+            eff_col = acc_col if unlocked else "#78716C"
+            pil_ic = self._make_vector_module_icon(v_kind, eff_col, "#FFFFFF", size=40)
+            icon_cache[pid] = pil_ic
+
+        # Helper to draw rounded rectangle on canvas
+        def _c_rrect(x1, y1, x2, y2, r, **kw):
+            pts = [
+                x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+                x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+                x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+            ]
+            return hc.create_polygon(pts, smooth=True, **kw)
+
+        resize_job = [None]
+        last_sz = [(0, 0)]
+
+        def _layout_home():
+            if not hc.winfo_exists():
+                return
+            w = hc.winfo_width()
+            h = hc.winfo_height()
+            if w < 120 or h < 120 or (w, h) == last_sz[0]:
+                return
+            last_sz[0] = (w, h)
+            hc.delete("all")
+
+            # 1. Crop & resize wallpaper to viewport (or solid background if no wallpaper)
+            bg_src = getattr(self, "_warm_bg_src", None)
+            if bg_src is not None:
+                sw, sh = bg_src.size
+                scale = max(w / sw, h / sh)
+                nw, nh = max(1, int(sw * scale)), max(1, int(sh * scale))
+                resized = bg_src.resize((nw, nh), Image.Resampling.BILINEAR)
+                left = max(0, (nw - w) // 2)
+                top = max(0, (nh - h) // 2)
+                base_img = resized.crop((left, top, left + w, top + h)).convert("RGBA")
+                blurred = base_img.filter(ImageFilter.GaussianBlur(radius=22))
+                tint = Image.new("RGBA", (w, h), tint_rgba)
+                frosted_full = Image.alpha_composite(blurred, tint)
+            else:
+                base_img = Image.new("RGBA", (w, h), c_bg)
+                frosted_full = Image.new("RGBA", (w, h), tint_rgba)
+
+            # Layout geometry
+            pad_x = 38
+            gap = 18
+            inner_w = max(440, w - 2 * pad_x)
+            col_w = (inner_w - gap) // 2
+            banner_h = 136
+            dock_h = 46
+            rec_h = 74
+            dy1 = h - dock_h - 24
+            y = max(24, min(58, int(h * 0.05)))  # Top Hero Banner
+            y_rec = dy1 - rec_h - 26  # Recent Projects above bottom dock
+            mid_top = y + banner_h
+            mid_bot = y_rec if recent_projs else (dy1 - 20)
+            avail_mid = max(340, mid_bot - mid_top)
+            card_h = max(172, min(224, (avail_mid - 110) // 2))
+            cards_total_h = 2 * card_h + gap
+            y_cards = mid_top + max(20, (avail_mid - cards_total_h) // 2)
+
+            glass_rects = []
+            glass_rects.append((pad_x, y, pad_x + inner_w, y + banner_h, 18))
+            for idx in range(4):
+                r_i, c_i = divmod(idx, 2)
+                cx = pad_x + c_i * (col_w + gap)
+                cy = y_cards + r_i * (card_h + gap)
+                glass_rects.append((cx, cy, cx + col_w, cy + card_h, 16))
+            if recent_projs:
+                n_rc = len(recent_projs)
+                rc_w = (inner_w - (n_rc - 1) * 14) // n_rc
+                for idx in range(n_rc):
+                    rx = pad_x + idx * (rc_w + 14)
+                    glass_rects.append((rx, y_rec, rx + rc_w, y_rec + rec_h, 14))
+
+            # Composite frosted glass cards onto base_img with crisp 1px glass edge
+            mask_all = Image.new("L", (w, h), 0)
+            mdraw = ImageDraw.Draw(mask_all)
+            for gx1, gy1, gx2, gy2, gr in glass_rects:
+                mdraw.rounded_rectangle([gx1, gy1, gx2, gy2], radius=gr, fill=255)
+            composed = Image.composite(frosted_full, base_img, mask_all)
+            cdraw = ImageDraw.Draw(composed)
+            for gx1, gy1, gx2, gy2, gr in glass_rects:
+                cdraw.rounded_rectangle([gx1, gy1, gx2, gy2], radius=gr, outline=edge_rgba, width=1)
+
+            tk_bg = ImageTk.PhotoImage(composed.convert("RGB"))
+            hc._bg_tk_ref = tk_img = tk_bg
+            hc.create_image(0, 0, anchor="nw", image=tk_img)
+
+            # 3. Hero Banner Content (drawn directly on frosted glass)
+            _c_rrect(pad_x + 28, y + 20, pad_x + 285, y + 44, 11, fill=pill_bg, outline="")
+            hc.create_text(pad_x + 156, y + 32, text=self.t("badge_tags"), fill=pill_fg, font=("Segoe UI", 9, "bold"))
+            hc.create_text(pad_x + 28, y + 58, text=self.t("banner_title"), fill=title_fg, font=("Segoe UI", 22, "bold"), anchor="nw")
+            hc.create_text(pad_x + 28, y + 96, text=self.t("banner_sub"), fill=sub_fg, font=("Segoe UI", 10), anchor="nw", width=min(560, inner_w - 300))
+
+            wave_bars = [14, 24, 38, 56, 74, 48, 86, 68, 40, 60, 80, 52, 32, 64, 44, 26, 14]
+            wx0 = pad_x + inner_w - 260
+            wyc = y + banner_h // 2
+            for bi, bh in enumerate(wave_bars):
+                bx = wx0 + bi * 13
+                hc.create_line(bx, wyc - bh // 2, bx, wyc + bh // 2, fill=th["wave_cols"][bi % len(th["wave_cols"])], width=4, capstyle="round")
+
+            # 4. Module Cards (Frosted Glass + Pill "Open →" button)
+            hc._ic_refs = []
+            for idx, (title, desc, pid) in enumerate(cards_spec):
+                r_i, c_i = divmod(idx, 2)
+                cx = pad_x + c_i * (col_w + gap)
+                cy = y_cards + r_i * (card_h + gap)
+                tag = f"card_{pid}"
+                unlocked = self.license_mgr.is_module_unlocked(pid)
+
+                pil_i = icon_cache[pid]._light_image.resize((38, 38), Image.Resampling.LANCZOS)
+                tk_i = ImageTk.PhotoImage(pil_i)
+                hc._ic_refs.append(tk_i)
+                hc.create_image(cx + 22, cy + 20, anchor="nw", image=tk_i, tags=(tag,))
+
+                btn_txt = self.L("Aç  →", "Open  →", "Öffnen  →") if unlocked else self.L("Yükselt", "Upgrade", "Upgrade")
+                bx2, bx1 = cx + col_w - 20, cx + col_w - 112
+                by1, by2 = cy + 22, cy + 52
+                _c_rrect(bx1, by1, bx2, by2, 10, fill=btn_bg if unlocked else "#78716C", outline="", tags=(tag,))
+                hc.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=btn_txt, fill=btn_fg, font=("Segoe UI", 10, "bold"), tags=(tag,))
+
+                hc.create_text(cx + 22, cy + 72, text=title, fill=title_fg if unlocked else "#78716C", font=("Segoe UI", 13, "bold"), anchor="nw", width=col_w - 44, tags=(tag,))
+                hc.create_text(cx + 22, cy + 102, text=desc, fill=sub_fg, font=("Segoe UI", 10), anchor="nw", width=col_w - 44, tags=(tag,))
+
+                hc.tag_bind(tag, "<Button-1>", lambda e, p=pid: self.show_page(p))
+                hc.tag_bind(tag, "<Enter>", lambda e: hc.configure(cursor="hand2"))
+                hc.tag_bind(tag, "<Leave>", lambda e: hc.configure(cursor=""))
+
+            # 5. Recent Projects Frosted Cards
+            if recent_projs:
+                n_rc = len(recent_projs)
+                rc_w = (inner_w - (n_rc - 1) * 14) // n_rc
+                for idx, rp in enumerate(recent_projs):
+                    rx = pad_x + idx * (rc_w + 14)
+                    rtag = f"rec_{idx}"
+                    sec = rp["section"]
+                    dt = datetime.datetime.fromtimestamp(rp["mtime"])
+                    d_lbl = self.L(f"Bugün {dt.strftime('%H:%M')}", f"Today {dt.strftime('%H:%M')}", f"Heute {dt.strftime('%H:%M')}") if dt.date() == today_d else dt.strftime("%d.%m.%Y · %H:%M")
+                    f_cnt = len(rp["files"]) + sum(len(sf["files"]) for sf in rp.get("subfolders", []))
+                    hc.create_text(rx + 16, y_rec + 12, text=sec, fill=fcfg["rec_tag"], font=("Segoe UI", 9, "bold"), anchor="nw", tags=(rtag,))
+                    hc.create_text(rx + 16, y_rec + 28, text=rp["name"], fill=title_fg, font=("Segoe UI", 11, "bold"), anchor="nw", width=rc_w - 32, tags=(rtag,))
+                    hc.create_text(rx + 16, y_rec + 49, text=f"{d_lbl} · {f_cnt} {self.t('files_count')}", fill=sub_fg, font=("Segoe UI", 9), anchor="nw", tags=(rtag,))
+                    hc.tag_bind(rtag, "<Button-1>", lambda e, s=sec: (setattr(self, "_proj_selected_sec", s), self.show_page("files")))
+                    hc.tag_bind(rtag, "<Enter>", lambda e: hc.configure(cursor="hand2"))
+                    hc.tag_bind(rtag, "<Leave>", lambda e: hc.configure(cursor=""))
+
+            # 6. Bottom Floating Pill Dock
+            dock_items = [
+                ("home", self.t("nav_home")),
+                ("files", self.t("nav_files")),
+                ("history", self.t("nav_history")),
+                ("settings", self.t("nav_settings")),
+            ]
+            item_w = 122
+            dock_w = len(dock_items) * item_w + 16
+            dx1 = (w - dock_w) // 2
+            _c_rrect(dx1, dy1, dx1 + dock_w, dy1 + dock_h, 22, fill=dock_bg, outline=dock_out)
+            for idx, (pid, plbl) in enumerate(dock_items):
+                dtag = f"dock_{pid}"
+                ix1 = dx1 + 8 + idx * item_w
+                iy1 = dy1 + 6
+                ix2 = ix1 + item_w - 4
+                iy2 = dy1 + dock_h - 6
+                if pid == "home":
+                    _c_rrect(ix1, iy1, ix2, iy2, 16, fill=dock_act_bg, outline="", tags=(dtag,))
+                hc.create_text((ix1 + ix2) // 2, (iy1 + iy2) // 2, text=plbl, fill=dock_act_fg if pid == "home" else dock_inact_fg, font=("Segoe UI", 10, "bold" if pid == "home" else "normal"), tags=(dtag,))
+                hc.tag_bind(dtag, "<Button-1>", lambda e, p=pid: self.show_page(p))
+                hc.tag_bind(dtag, "<Enter>", lambda e: hc.configure(cursor="hand2"))
+                hc.tag_bind(dtag, "<Leave>", lambda e: hc.configure(cursor=""))
+
+        def _on_hc_cfg(_ev=None):
+            if resize_job[0] is not None:
+                try:
+                    self.after_cancel(resize_job[0])
+                except Exception:
+                    pass
+            resize_job[0] = self.after(40, _layout_home)
+
+        hc.bind("<Configure>", _on_hc_cfg)
+        self.after(60, _layout_home)
+
     def _build_home(self):
         parent = self.pages["home"]
         for widget in parent.winfo_children():
@@ -2279,6 +2711,9 @@ class ILBERTechV2(ctk.CTk):
 
         themes = self._get_theme_defs()
         th = themes.get(getattr(self, "active_theme_name", "1 · Executive Slate"), themes["1 · Executive Slate"])
+
+        self._build_home_warm_sand(parent, th)
+        return
 
         banner = ctk.CTkFrame(parent, fg_color=th["hero_bg"], corner_radius=18, border_width=2, border_color=th["hero_border"])
         banner.pack(fill="x", padx=36, pady=(20, 4))
@@ -2547,7 +2982,11 @@ class ILBERTechV2(ctk.CTk):
         ).pack(anchor="w")
 
     def create_tool_page(self, page_id, title, desc, seg_type="MIC"):
-        self.pages[page_id] = ctk.CTkFrame(self.main_area, fg_color="transparent")
+        themes = self._get_theme_defs()
+        th = themes.get(getattr(self, "active_theme_name", "1 · Executive Slate"), themes["1 · Executive Slate"])
+        fcfg = self._get_frosted_cfg(getattr(self, "active_theme_name", "1 · Executive Slate"))
+
+        self.pages[page_id] = ctk.CTkFrame(self.main_area, fg_color=th["canvas_bg"], corner_radius=18 if getattr(self, "_bg_label", None) is not None else 0)
         f = self.pages[page_id]
         ctrls = {"seg_type": seg_type}
         self.page_controls[page_id] = ctrls
@@ -2555,30 +2994,36 @@ class ILBERTechV2(ctk.CTk):
         # Header
         top = ctk.CTkFrame(f, fg_color="transparent", height=48)
         top.pack(fill="x", padx=25, pady=(14, 4))
-        ctk.CTkButton(top, text=self.t("btn_back"), width=90, fg_color=CARD, text_color=TEXT, hover_color=CARD2, command=lambda: self.show_page("home")).pack(side="left")
-        ctk.CTkLabel(top, text=title, font=ctk.CTkFont(family="Segoe UI", size=21, weight="bold"), text_color=TEXT).pack(side="left", padx=18)
+        ctk.CTkButton(
+            top, text=self.t("btn_back"), width=90, corner_radius=10,
+            fg_color=th["card_bg"], text_color=th["card_title"], hover_color=th["card_shadow"],
+            border_width=1, border_color=th["card_border"],
+            command=lambda: self.show_page("home"),
+        ).pack(side="left")
+        ctk.CTkLabel(top, text=title, font=ctk.CTkFont(family="Segoe UI", size=21, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=18)
 
-        ctk.CTkLabel(f, text=desc, text_color=TEXT_MUTED, font=ctk.CTkFont(family="Segoe UI", size=13), wraplength=960, justify="left").pack(anchor="w", padx=25, pady=(0, 8))
+        ctk.CTkLabel(f, text=desc, text_color=th["card_desc"], font=ctk.CTkFont(family="Segoe UI", size=13), wraplength=960, justify="left").pack(anchor="w", padx=25, pady=(0, 8))
 
         # Segment-specific info note for MIC
         if seg_type == "MIC":
-            note_box = ctk.CTkFrame(f, fg_color="#FEF3C7", border_width=1, border_color="#F59E0B", corner_radius=10)
+            note_box = ctk.CTkFrame(f, fg_color=th["card_bg"], border_width=1, border_color=th["card_border"], corner_radius=12)
             note_box.pack(fill="x", padx=25, pady=(0, 8))
-            ctk.CTkLabel(note_box, text=self.t("mic_note"), text_color="#92400E", font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), wraplength=940, justify="left").pack(anchor="w", padx=14, pady=6)
+            ctk.CTkLabel(note_box, text=self.t("mic_note"), text_color=th["card_desc"], font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"), wraplength=940, justify="left").pack(anchor="w", padx=14, pady=6)
 
         # Dedicated Prominent Microphone Bar for MIC
         if seg_type == "MIC":
-            mic_bar = ctk.CTkFrame(f, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#FECACA")
+            mic_bar = ctk.CTkFrame(f, fg_color=th["card_bg"], corner_radius=12, border_width=1, border_color=th["card_border"])
             mic_bar.pack(fill="x", padx=25, pady=(0, 6))
             rec_btn = ctk.CTkButton(
                 mic_bar,
                 text=self.t("btn_record"),
-                fg_color=RED,
-                hover_color="#B91C1C",
-                width=320,
-                height=42,
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                text_color=fcfg["btn_fg"],
+                width=300,
+                height=40,
                 corner_radius=10,
-                font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+                font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
                 command=lambda: self.toggle_recording(rec_btn, page_id),
             )
             rec_btn.pack(side="left", padx=14, pady=8)
@@ -2586,7 +3031,7 @@ class ILBERTechV2(ctk.CTk):
                 mic_bar,
                 text="",
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#475569",
+                text_color=th["card_desc"],
             )
             mic_status_lbl.pack(side="left", padx=8)
             ctrls["rec_btn"] = rec_btn
@@ -2594,14 +3039,14 @@ class ILBERTechV2(ctk.CTk):
 
         # Project Selector / Creator Bar (MIC, EDU, GLOBE, FIELD)
         if seg_type in ("MIC", "EDU", "GLOBE", "FIELD"):
-            proj_row = ctk.CTkFrame(f, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
+            proj_row = ctk.CTkFrame(f, fg_color=th["card_bg"], corner_radius=12, border_width=1, border_color=th["card_border"])
             proj_row.pack(fill="x", padx=25, pady=(0, 6))
 
             ctk.CTkLabel(
                 proj_row,
                 text=self.L("📁 Proje:", "📁 Project:", "📁 Projekt:"),
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#1E293B",
+                text_color=th["card_title"],
             ).pack(side="left", padx=(12, 8), pady=8)
 
             project_var = ctk.StringVar(value=self._get_auto_project_label())
@@ -2613,10 +3058,10 @@ class ILBERTechV2(ctk.CTk):
                 values=proj_vals,
                 width=270,
                 height=32,
-                fg_color="#F8FAFC",
-                border_color="#CBD5E1",
-                button_color="#CBD5E1",
-                text_color="#0F172A",
+                fg_color=th["canvas_bg"],
+                border_color=th["card_border"],
+                button_color=th["card_border"],
+                text_color=th["card_title"],
             )
             project_combo.pack(side="left", padx=(0, 8), pady=8)
             ctrls["project_combo"] = project_combo
@@ -2643,8 +3088,10 @@ class ILBERTechV2(ctk.CTk):
                 text=self.L("+ Yeni Proje", "+ New Project", "+ Neues Projekt"),
                 width=115,
                 height=32,
-                fg_color="#2563EB",
-                hover_color="#1D4ED8",
+                corner_radius=10,
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                text_color=fcfg["btn_fg"],
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                 command=_on_new_project,
             ).pack(side="left", padx=(0, 8), pady=8)
@@ -2701,7 +3148,7 @@ class ILBERTechV2(ctk.CTk):
                     proj_row,
                     text=self.L("Analiz Türü:", "Analysis Mode:", "Analysemodus:"),
                     font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                    text_color="#1E3A8A",
+                    text_color=th["card_title"],
                 ).pack(side="left", padx=(6, 4), pady=8)
 
                 _amode_var = ctk.StringVar(value=_mode_to_lbl.get(_field_panel.get_analysis_mode(), _lbl_desc))
@@ -2711,10 +3158,11 @@ class ILBERTechV2(ctk.CTk):
                     values=[_lbl_desc, _lbl_cont],
                     width=195,
                     height=32,
-                    fg_color="#EEF2FF",
-                    button_color="#4F46E5",
-                    button_hover_color="#4338CA",
-                    text_color="#1E1B4B",
+                    corner_radius=10,
+                    fg_color=th["canvas_bg"],
+                    button_color=fcfg["btn_bg"],
+                    button_hover_color=fcfg["sb_btn_hov"],
+                    text_color=th["card_title"],
                     font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                     command=lambda choice: _field_panel.set_analysis_mode(_lbl_to_mode.get(choice, "descriptive")),
                 )
@@ -2742,7 +3190,7 @@ class ILBERTechV2(ctk.CTk):
                     "Tipp: Mehrere Dateien werden im selben Projektordner gespeichert.",
                 ),
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-                text_color="#64748B",
+                text_color=th["card_desc"],
             ).pack(side="left", padx=6)
 
         # File & Source Language Row
@@ -2760,19 +3208,21 @@ class ILBERTechV2(ctk.CTk):
                 values=[k for k in LANG_MAP.keys() if k not in ("Sadece OCR (Metne Dönüştür)", "OCR Only (Extract Text)")],
                 width=150,
                 height=34,
-                fg_color="#F1F5F9",
-                text_color="#0F172A",
-                button_color="#CBD5E1",
+                corner_radius=10,
+                fg_color=th["canvas_bg"],
+                text_color=th["card_title"],
+                button_color=th["card_border"],
+                button_hover_color=th["card_shadow"],
             ).pack(side="right", padx=(0, 14), pady=8)
             ctk.CTkLabel(
                 mic_bar,
                 text=self.t("src_lang_lbl"),
                 font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="#334155",
+                text_color=th["card_title"],
             ).pack(side="right", padx=(8, 6), pady=8)
             file_row = None
         else:
-            file_row = ctk.CTkFrame(field_trans_view, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#E2E8F0")
+            file_row = ctk.CTkFrame(field_trans_view, fg_color=th["card_bg"], corner_radius=12, border_width=1, border_color=th["card_border"])
             file_row.pack(fill="x", padx=25, pady=6)
 
             if seg_type == "CHAT":
@@ -2784,7 +3234,7 @@ class ILBERTechV2(ctk.CTk):
             else:
                 ext_filter = SUPPORTED_MEDIA_EXTS
                 entry_w = 440
-            ctk.CTkEntry(file_row, textvariable=file_var, state="disabled", width=entry_w, height=36, fg_color="#F8FAFC").pack(side="left", padx=(10, 6), pady=10)
+            ctk.CTkEntry(file_row, textvariable=file_var, state="disabled", width=entry_w, height=36, fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"]).pack(side="left", padx=(10, 6), pady=10)
 
             def _pick_files(ef=ext_filter, stype=seg_type):
                 init_d = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "Uploads")
@@ -2824,8 +3274,10 @@ class ILBERTechV2(ctk.CTk):
                 text=self.t("btn_file") if seg_type == "CHAT" else self.L("📄 Dosya(lar) Seç", "📄 Select File(s)", "📄 Datei(en) wählen"),
                 width=125 if seg_type != "CHAT" else 100,
                 height=36,
-                fg_color=PURPLE_DARK,
-                hover_color=PURPLE,
+                corner_radius=10,
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                text_color=fcfg["btn_fg"],
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
                 command=_pick_files,
             ).pack(side="left", padx=(0, 6), pady=10)
@@ -2920,20 +3372,22 @@ class ILBERTechV2(ctk.CTk):
 
         if seg_type not in ("CHAT", "MIC") and file_row is not None:
             src_lbl_txt = self.L("Kaynak:", "Source:", "Quelle:") if seg_type == "EDU" else self.t("src_lang_lbl")
-            ctk.CTkLabel(file_row, text=src_lbl_txt, font=ctk.CTkFont(size=12, weight="bold"), text_color="#334155").pack(side="left", padx=(4, 5))
+            ctk.CTkLabel(file_row, text=src_lbl_txt, font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(4, 5))
             ctk.CTkOptionMenu(
                 file_row,
                 variable=src_var,
                 values=[k for k in LANG_MAP.keys() if k not in ("Sadece OCR (Metne Dönüştür)", "OCR Only (Extract Text)")],
                 width=95 if seg_type == "EDU" else 165,
                 height=34,
-                fg_color="#F1F5F9",
-                text_color="#0F172A",
-                button_color="#CBD5E1",
+                corner_radius=10,
+                fg_color=th["canvas_bg"],
+                text_color=th["card_title"],
+                button_color=th["card_border"],
+                button_hover_color=th["card_shadow"],
             ).pack(side="left", padx=(0, 6), pady=10)
 
         if seg_type == "EDU":
-            ctk.CTkLabel(file_row, text=self.L("Hedef:", "Target:", "Ziel:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(2, 5))
+            ctk.CTkLabel(file_row, text=self.L("Hedef:", "Target:", "Ziel:"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(2, 5))
             edu_tgt_var = ctk.StringVar(value=self.user_settings.get("def_lang", "Turkish"))
             ctrls["edu_tgt_var"] = edu_tgt_var
             ctk.CTkOptionMenu(
@@ -2942,14 +3396,16 @@ class ILBERTechV2(ctk.CTk):
                 values=EDU_TARGET_LANGS,
                 width=145,
                 height=34,
-                fg_color="#DBEAFE",
-                text_color="#1E3A8A",
-                button_color="#93C5FD",
+                corner_radius=10,
+                fg_color=th["canvas_bg"],
+                text_color=th["card_title"],
+                button_color=th["card_border"],
+                button_hover_color=th["card_shadow"],
             ).pack(side="left", padx=(0, 10), pady=10)
 
         # EDU Options Row (Optional Terminology Glossary & High-Quality Format-Preserving Settings)
         if seg_type == "EDU":
-            edu_box = ctk.CTkFrame(f, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#BFDBFE")
+            edu_box = ctk.CTkFrame(f, fg_color=th["card_bg"], corner_radius=12, border_width=1, border_color=th["card_border"])
             edu_box.pack(fill="x", padx=25, pady=4)
 
             # Row 1: Optional Glossary File Selector + Quick Inline Terms
@@ -2964,7 +3420,7 @@ class ILBERTechV2(ctk.CTk):
                     "📚 Fachglossar (Optional):",
                 ),
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#1E3A8A",
+                text_color=th["card_title"],
             ).pack(side="left", padx=(0, 6))
 
             _glossary_prefs_file = os.path.join(os.path.expanduser("~"), "Documents", "ILBER_Workspace", "user_glossary_prefs.json")
@@ -3003,7 +3459,9 @@ class ILBERTechV2(ctk.CTk):
                 width=230,
                 height=30,
                 placeholder_text=self.L("Sözlük seçilmedi (Sözlüksüz çalışır)", "No glossary (Works without glossary)", "Kein Glossar ausgewählt"),
-                fg_color="#F8FAFC",
+                fg_color=th["canvas_bg"],
+                border_color=th["card_border"],
+                text_color=th["card_title"],
             ).pack(side="left", padx=(0, 6))
 
             ctk.CTkButton(
@@ -3011,8 +3469,10 @@ class ILBERTechV2(ctk.CTk):
                 text=self.L("📂 Sözlük Yükle (.xlsx/.csv/.txt/.docx)", "📂 Load Glossary", "📂 Glossar laden"),
                 height=30,
                 width=210,
-                fg_color="#2563EB",
-                hover_color="#1D4ED8",
+                corner_radius=10,
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                text_color=fcfg["btn_fg"],
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                 command=_pick_and_save_glossary,
             ).pack(side="left", padx=(0, 4))
@@ -3022,9 +3482,12 @@ class ILBERTechV2(ctk.CTk):
                 text=self.L("✖ Temizle", "✖ Clear", "✖ Löschen"),
                 height=30,
                 width=70,
-                fg_color="#E2E8F0",
-                hover_color="#CBD5E1",
-                text_color="#334155",
+                corner_radius=10,
+                fg_color=th["canvas_bg"],
+                hover_color=th["card_shadow"],
+                text_color=th["card_title"],
+                border_width=1,
+                border_color=th["card_border"],
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                 command=lambda: glossary_file_var.set(""),
             ).pack(side="left", padx=(0, 12))
@@ -3033,7 +3496,7 @@ class ILBERTechV2(ctk.CTk):
                 g_row1,
                 text=self.L("Hızlı Terim:", "Quick Terms:", "Schnellbegriffe:"),
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#334155",
+                text_color=th["card_title"],
             ).pack(side="left", padx=(0, 4))
 
             glossary_inline_entry = ctk.CTkEntry(
@@ -3044,7 +3507,9 @@ class ILBERTechV2(ctk.CTk):
                     "e.g. Kaufvertrag = Sales Contract, Kündigung = Termination",
                     "z.B. Kaufvertrag = Satış Sözleşmesi",
                 ),
-                fg_color="#F8FAFC",
+                fg_color=th["canvas_bg"],
+                border_color=th["card_border"],
+                text_color=th["card_title"],
             )
             glossary_inline_entry.pack(side="left", fill="x", expand=True)
             ctrls["glossary_inline_entry"] = glossary_inline_entry
@@ -3064,7 +3529,10 @@ class ILBERTechV2(ctk.CTk):
                 ),
                 variable=edu_hq_var,
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#0F172A",
+                text_color=th["card_title"],
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                border_color=th["card_border"],
             ).pack(side="left", padx=(0, 16))
 
             edu_edit_var = ctk.BooleanVar(value=True)
@@ -3078,7 +3546,10 @@ class ILBERTechV2(ctk.CTk):
                 ),
                 variable=edu_edit_var,
                 font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#1E3A8A",
+                text_color=th["card_title"],
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                border_color=th["card_border"],
             ).pack(side="left")
 
             ctk.CTkLabel(
@@ -3089,7 +3560,7 @@ class ILBERTechV2(ctk.CTk):
                     "✔ Eingabeformat = Ausgabeformat (.docx➔.docx · .pptx➔.pptx · .xlsx➔.xlsx)",
                 ),
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
-                text_color="#059669",
+                text_color=th["card_desc"],
             ).pack(side="right", padx=6)
 
         # GLOBE Options Row (Single Target Language Dropdown + MP4 Burn toggle)
@@ -3121,37 +3592,37 @@ class ILBERTechV2(ctk.CTk):
 
         # FIELD Metadata Form (Date, Location, Participant Code, Consent, Context, Model, Pauses, Translation)
         if seg_type == "FIELD":
-            field_box = ctk.CTkFrame(field_trans_view, fg_color="#FFFFFF", corner_radius=12, border_width=1, border_color="#FECACA")
+            field_box = ctk.CTkFrame(field_trans_view, fg_color=th["card_bg"], corner_radius=12, border_width=1, border_color=th["card_border"])
             field_box.pack(fill="x", padx=25, pady=4)
 
             r1 = ctk.CTkFrame(field_box, fg_color="transparent")
             r1.pack(fill="x", padx=12, pady=(8, 4))
 
-            ctk.CTkLabel(r1, text=self.t("field_date"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_date = ctk.CTkEntry(r1, width=95, height=28, fg_color="#F8FAFC")
+            ctk.CTkLabel(r1, text=self.t("field_date"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
+            f_date = ctk.CTkEntry(r1, width=95, height=28, fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"])
             f_date.insert(0, datetime.date.today().strftime("%Y-%m-%d"))
             f_date.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r1, text=self.t("field_loc"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_loc = ctk.CTkEntry(r1, width=115, height=28, placeholder_text=self.L("İstanbul / Saha", "City / Field Site", "Ort / Feld"), fg_color="#F8FAFC")
+            ctk.CTkLabel(r1, text=self.t("field_loc"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
+            f_loc = ctk.CTkEntry(r1, width=115, height=28, placeholder_text=self.L("İstanbul / Saha", "City / Field Site", "Ort / Feld"), fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"])
             f_loc.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r1, text=self.t("field_pcode"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_pcode = ctk.CTkEntry(r1, width=65, height=28, fg_color="#F8FAFC")
+            ctk.CTkLabel(r1, text=self.t("field_pcode"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
+            f_pcode = ctk.CTkEntry(r1, width=65, height=28, fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"])
             f_pcode.insert(0, "K01")
             f_pcode.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r1, text=self.t("field_interviewer"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_inter = ctk.CTkEntry(r1, width=95, height=28, fg_color="#F8FAFC")
+            ctk.CTkLabel(r1, text=self.t("field_interviewer"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
+            f_inter = ctk.CTkEntry(r1, width=95, height=28, fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"])
             f_inter.insert(0, self.L("Görüşmeci", "Interviewer", "Interviewer"))
             f_inter.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r1, text=self.t("field_spk_count"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 4))
-            f_spks = ctk.CTkOptionMenu(r1, values=["2", "3", "4", "5", "6"], width=60, height=28, fg_color="#FEE2E2", text_color="#991B1B")
+            ctk.CTkLabel(r1, text=self.t("field_spk_count"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
+            f_spks = ctk.CTkOptionMenu(r1, values=["2", "3", "4", "5", "6"], width=60, height=28, fg_color=th["canvas_bg"], text_color=th["card_title"], button_color=th["card_border"], button_hover_color=th["card_shadow"])
             f_spks.set("2")
             f_spks.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r1, text=self.L("Etik Onam:", "Consent:", "Einwilligung:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#065F46").pack(side="left", padx=(0, 4))
+            ctk.CTkLabel(r1, text=self.L("Etik Onam:", "Consent:", "Einwilligung:"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
             f_consent = ctk.CTkOptionMenu(
                 r1,
                 values=[
@@ -3161,19 +3632,21 @@ class ILBERTechV2(ctk.CTk):
                 ],
                 width=125,
                 height=28,
-                fg_color="#D1FAE5",
-                text_color="#065F46",
+                fg_color=th["canvas_bg"],
+                text_color=th["card_title"],
+                button_color=th["card_border"],
+                button_hover_color=th["card_shadow"],
             )
             f_consent.pack(side="left")
 
             # Row 2: Context, Model, Pauses, Translation (Participant Profiles are managed in Studio Tab 4)
             r2 = ctk.CTkFrame(field_box, fg_color="transparent")
             r2.pack(fill="x", padx=12, pady=(2, 4))
-            ctk.CTkLabel(r2, text=self.t("field_ctx"), font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 6))
-            f_ctx = ctk.CTkEntry(r2, width=240, height=28, placeholder_text=self.L("Görüşme ortamı, gözlemler...", "Interview setting, observations...", "Interview-Umgebung, Notizen..."), fg_color="#F8FAFC")
+            ctk.CTkLabel(r2, text=self.t("field_ctx"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 6))
+            f_ctx = ctk.CTkEntry(r2, width=240, height=28, placeholder_text=self.L("Görüşme ortamı, gözlemler...", "Interview setting, observations...", "Interview-Umgebung, Notizen..."), fg_color=th["canvas_bg"], border_color=th["card_border"], text_color=th["card_title"])
             f_ctx.pack(side="left", padx=(0, 10))
 
-            ctk.CTkLabel(r2, text=self.L("Model:", "Model:", "Modell:"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=(0, 4))
+            ctk.CTkLabel(r2, text=self.L("Model:", "Model:", "Modell:"), font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"]).pack(side="left", padx=(0, 4))
             _m_accurate = self.L("Hassas (large-v3-turbo)", "Accurate (large-v3-turbo)", "Präzise (large-v3-turbo)")
             _m_fast = self.L("Hızlı (medium)", "Fast (medium)", "Schnell (medium)")
             f_model = ctk.CTkOptionMenu(
@@ -3181,19 +3654,21 @@ class ILBERTechV2(ctk.CTk):
                 values=[_m_accurate, _m_fast],
                 width=185,
                 height=28,
-                fg_color="#E0E7FF",
-                text_color="#1E3A8A",
+                fg_color=th["canvas_bg"],
+                text_color=th["card_title"],
+                button_color=th["card_border"],
+                button_hover_color=th["card_shadow"],
             )
             f_model.set(_m_accurate)
             f_model.pack(side="left", padx=(0, 10))
 
             f_pause_chk = ctk.BooleanVar(value=False)
-            ctk.CTkCheckBox(r2, text=self.L("Duraksama (.)", "Pauses (.)", "Pausen (.)"), variable=f_pause_chk, font=ctk.CTkFont(size=12, weight="bold"), text_color="#475569").pack(side="left", padx=(0, 10))
+            ctk.CTkCheckBox(r2, text=self.L("Duraksama (.)", "Pauses (.)", "Pausen (.)"), variable=f_pause_chk, font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"], fg_color=fcfg["btn_bg"], hover_color=fcfg["sb_btn_hov"], border_color=th["card_border"]).pack(side="left", padx=(0, 10))
 
             f_tr_chk = ctk.BooleanVar(value=False)
             f_tr_tgt = ctk.StringVar(value="English")
-            ctk.CTkCheckBox(r2, text=self.t("field_trans_chk"), variable=f_tr_chk, font=ctk.CTkFont(size=12, weight="bold"), text_color="#991B1B").pack(side="left", padx=(4, 6))
-            ctk.CTkOptionMenu(r2, variable=f_tr_tgt, values=TARGET_LANGS, width=115, height=28, fg_color="#F1F5F9", text_color="#0F172A").pack(side="left")
+            ctk.CTkCheckBox(r2, text=self.t("field_trans_chk"), variable=f_tr_chk, font=ctk.CTkFont(size=12, weight="bold"), text_color=th["card_title"], fg_color=fcfg["btn_bg"], hover_color=fcfg["sb_btn_hov"], border_color=th["card_border"]).pack(side="left", padx=(4, 6))
+            ctk.CTkOptionMenu(r2, variable=f_tr_tgt, values=TARGET_LANGS, width=115, height=28, fg_color=th["canvas_bg"], text_color=th["card_title"], button_color=th["card_border"], button_hover_color=th["card_shadow"]).pack(side="left")
 
             r3 = ctk.CTkFrame(field_box, fg_color="transparent")
             r3.pack(fill="x", padx=12, pady=(0, 8))
@@ -3207,7 +3682,10 @@ class ILBERTechV2(ctk.CTk):
                 ),
                 variable=f_auto_next_chk,
                 font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="#1E3A8A",
+                text_color=th["card_title"],
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                border_color=th["card_border"],
             ).pack(side="left", padx=(0, 6))
 
             ctrls.update({
@@ -3262,10 +3740,11 @@ class ILBERTechV2(ctk.CTk):
             field_trans_view,
             height=220,
             wrap="word",
-            fg_color="#F9FAFB",
-            text_color="#1F2937",
+            fg_color=th["card_bg"],
+            text_color=th["card_title"],
             border_width=1,
-            border_color="#E5E7EB",
+            border_color=th["card_border"],
+            corner_radius=12,
             font=ctk.CTkFont(family="Segoe UI", size=13),
         )
         logbox.pack(fill="both", expand=True, padx=25, pady=8)
@@ -3487,30 +3966,153 @@ class ILBERTechV2(ctk.CTk):
             start_btn = ctk.CTkButton(
                 action_row,
                 text=self.t("btn_start_proc"),
-                height=45,
+                height=44,
                 width=210,
-                fg_color="#4C1D95",
-                hover_color="#5B21B6",
-                font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+                corner_radius=12,
+                fg_color=fcfg["btn_bg"],
+                hover_color=fcfg["sb_btn_hov"],
+                text_color=fcfg["btn_fg"],
+                font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
                 command=lambda: self.start_pipeline(page_id, file_var.get(), src_var.get(), "Turkish", start_btn),
             )
             start_btn.pack(side="left", padx=(0, 12))
             stop_btn = ctk.CTkButton(
                 action_row,
                 text=self.L("⏹ İşlemi Durdur", "⏹ Stop Process", "⏹ Prozess stoppen"),
-                height=45,
+                height=44,
                 width=170,
+                corner_radius=12,
                 state="disabled",
-                fg_color="#94A3B8",
+                fg_color=th["card_shadow"],
                 hover_color="#B91C1C",
-                text_color_disabled="#F1F5F9",
-                font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+                text_color_disabled=th["card_desc"],
+                font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
                 command=lambda pid=page_id: self.stop_pipeline(pid),
             )
             stop_btn.pack(side="left")
             ctrls["start_btn"] = start_btn
             ctrls["stop_btn"] = stop_btn
             ctrls["action_row"] = action_row
+
+    def _apply_theme_to_tree(self, root_w):
+        """Recursively harmonize My Projects, History, and Settings widgets with the active theme."""
+        tname = getattr(self, "active_theme_name", "1 · Executive Slate")
+        th = self._get_theme_defs().get(tname, {})
+        fcfg = self._get_frosted_cfg(tname)
+        is_dark = (tname == "5 · Royal Gold LEX")
+        c_bg = th.get("canvas_bg", "#0F1015")
+        card_bg = th.get("card_bg", "#181A22")
+        card_bd = th.get("card_border", "#2A2E3B")
+        card_sh = th.get("card_shadow", "#1E212B")
+        title_fg = th.get("card_title", "#F8FAFC")
+        desc_fg = th.get("card_desc", "#94A3B8")
+        btn_bg = fcfg.get("btn_bg", "#4F46E5")
+        btn_hov = fcfg.get("sb_btn_hov", "#4338CA")
+        btn_fg = fcfg.get("btn_fg", "#FFFFFF")
+
+        light_cards = {"#FFFFFF", "#FFF"}
+        light_surf = {"#F8FAFC", "#F1F5F9", "#F9FAFB", "#EEF2FF", "#EFF6FF", "#F5F3FF", "#ECFDF5", "#FFFBEB", "#FEF3C7", "#E2E8F0", "#DBEAFE"}
+        light_bds = {"#E2E8F0", "#CBD5E1", "#E5E7EB", "#F1F5F9", "#BFDBFE", "#C7D2FE"}
+        dark_txt = {"#0F172A", "#1E293B", "#334155", "#111827", "#1E3A8A", "#1D4ED8", "#3730A3", "#5B21B6"}
+        muted_txt = {"#475569", "#64748B", "#6B7280", "#94A3B8"}
+        accent_btns = {"#06B6D4", "#0891B2", "#00BCD4", "#2563EB", "#4F46E5", "#7C3AED", "#0F766E"}
+
+        def _u(v):
+            return str(v).upper() if isinstance(v, str) else ""
+
+        stack = [root_w]
+        while stack:
+            w = stack.pop()
+            try:
+                stack.extend(w.winfo_children())
+            except Exception:
+                continue
+            if not isinstance(w, (ctk.CTkBaseClass, ctk.CTkScrollableFrame)):
+                continue
+            try:
+                fg = w.cget("fg_color") if hasattr(w, "cget") else None
+            except Exception:
+                fg = None
+            fgu = _u(fg)
+
+            if isinstance(w, ctk.CTkScrollableFrame):
+                if is_dark:
+                    target_c = card_bg if fgu in light_cards else c_bg
+                    try:
+                        w.configure(fg_color=target_c)
+                        tk.Frame.configure(w, bg=target_c)
+                        if hasattr(w, "_parent_canvas"):
+                            w._parent_canvas.configure(bg=target_c)
+                        if hasattr(w, "_parent_frame"):
+                            w._parent_frame.configure(fg_color=target_c)
+                    except Exception:
+                        pass
+                try:
+                    if _u(w.cget("border_color")) in light_bds:
+                        w.configure(border_color=card_bd)
+                except Exception:
+                    pass
+            elif isinstance(w, ctk.CTkFrame):
+                if fgu in light_cards:
+                    w.configure(fg_color=card_bg)
+                elif fgu in light_surf:
+                    w.configure(fg_color=c_bg)
+                try:
+                    if _u(w.cget("border_color")) in light_bds:
+                        w.configure(border_color=card_bd)
+                except Exception:
+                    pass
+            elif isinstance(w, ctk.CTkLabel):
+                try:
+                    tc = _u(w.cget("text_color"))
+                    if tc in ("#2563EB", "#1D4ED8"):
+                        w.configure(text_color=btn_bg)
+                    elif tc in dark_txt or tc in ("BLACK", "#000000"):
+                        w.configure(text_color=title_fg)
+                    elif tc in muted_txt:
+                        w.configure(text_color=desc_fg)
+                except Exception:
+                    pass
+                if is_dark and (fgu in light_cards or fgu in light_surf):
+                    try:
+                        w.configure(fg_color=card_bg)
+                    except Exception:
+                        pass
+            elif isinstance(w, (ctk.CTkEntry, ctk.CTkOptionMenu, ctk.CTkComboBox)):
+                if fgu in light_cards or fgu in light_surf:
+                    try:
+                        w.configure(fg_color=c_bg if is_dark else card_bg)
+                    except Exception:
+                        pass
+                try:
+                    w.configure(text_color=title_fg)
+                except Exception:
+                    pass
+                try:
+                    if _u(w.cget("border_color")) in light_bds:
+                        w.configure(border_color=card_bd)
+                except Exception:
+                    pass
+                try:
+                    w.configure(button_color=card_bd, button_hover_color=card_sh)
+                except Exception:
+                    pass
+            elif isinstance(w, ctk.CTkButton):
+                if fgu in accent_btns:
+                    try:
+                        w.configure(fg_color=btn_bg, hover_color=btn_hov, text_color=btn_fg)
+                    except Exception:
+                        pass
+                elif fgu in ("#EFF6FF", "#DBEAFE"):
+                    try:
+                        w.configure(fg_color=fcfg.get("dock_bg", card_sh), hover_color=card_bd, text_color=title_fg)
+                    except Exception:
+                        pass
+                elif is_dark and (fgu in light_cards or fgu in light_surf):
+                    try:
+                        w.configure(fg_color=card_bg, hover_color=card_sh, text_color=title_fg, border_width=1, border_color=card_bd)
+                    except Exception:
+                        pass
 
     def show_page(self, name):
         if name in ("tool_ses_kaydet", "tool_ai_ozet", "tool_video_cevir", "tool_ai_rapor"):
@@ -3520,17 +4122,30 @@ class ILBERTechV2(ctk.CTk):
         self.current_page = name
         for p in self.pages.values():
             p.pack_forget()
-        self.pages[name].pack(fill="both", expand=True)
+        if getattr(self, "_bg_label", None) is not None:
+            if name == "home":
+                self.pages[name].pack(fill="both", expand=True, padx=0, pady=0)
+            else:
+                self._bg_label.lift()
+                self.pages[name].pack(fill="both", expand=True, padx=28, pady=24)
+            getattr(self.pages[name], "_parent_frame", self.pages[name]).lift()
+        else:
+            self.pages[name].pack(fill="both", expand=True)
+        th = self._get_theme_defs().get(getattr(self, "active_theme_name", "1 · Executive Slate"), {})
+        act_col = th.get("sidebar_active", "#252D41")
         for pid, b in self.nav_btns.items():
-            b.configure(fg_color="#252D41" if pid == name else "transparent")
+            b.configure(fg_color=act_col if pid == name else "transparent")
         if name == "home":
             self._build_home()
         elif name == "files":
             self._build_files()
+            self._apply_theme_to_tree(self.pages["files"])
         elif name == "history":
             self._build_history()
+            self._apply_theme_to_tree(self.pages["history"])
         elif name == "settings":
             self._build_settings()
+            self._apply_theme_to_tree(self.pages["settings"])
 
     def ask_user_edit_text(self, text_content, title_text=None):
         editor = ctk.CTkToplevel(self)
@@ -3761,7 +4376,8 @@ class ILBERTechV2(ctk.CTk):
             self.is_recording = False
             if hasattr(self, "rec_thread_obj") and self.rec_thread_obj.is_alive():
                 self.rec_thread_obj.join(timeout=1.5)
-            btn.configure(text=self.t("btn_record"), fg_color=RED)
+            fcfg = self._get_frosted_cfg(getattr(self, "active_theme_name", "1 · Executive Slate"))
+            btn.configure(text=self.t("btn_record"), fg_color=fcfg["btn_bg"])
             if status_lbl:
                 status_lbl.configure(text=self.t("mic_hint_done"), text_color="#059669")
 
@@ -4066,6 +4682,9 @@ class ILBERTechV2(ctk.CTk):
         src_lines = [str(s.get("text", "")).strip() for s in segments]
         if src_code == tgt_code:
             return src_lines
+        _non_latin_langs = {"ar", "ru", "zh", "ja", "ko"}
+        if src_code in _non_latin_langs or tgt_code in _non_latin_langs:
+            return self._translate_lines_m2m100(src_lines, src_code, tgt_code, logbox, label_prefix=label_prefix)
 
         total = len(segments)
         out_lines = [None] * total
@@ -4132,6 +4751,8 @@ class ILBERTechV2(ctk.CTk):
                 if tgt_code not in ("zh", "ja", "ko") and re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", cand_t):
                     return True
                 if tgt_code != "tr" and any(ch in cand_t for ch in "şŞğĞıİçÇöÖüÜ"):
+                    return True
+                if tgt_code == "ar" and (re.search(r"[\u0600-\u06FF][A-Za-z]|[A-Za-z][\u0600-\u06FF]", cand_t) or re.search(r"\b[a-z]{4,}\b", cand_t)):
                     return True
                 if len(orig_t) > 12 and any(c.isalpha() for c in orig_t):
                     if difflib.SequenceMatcher(None, orig_t.lower(), c_low).ratio() > 0.55:
@@ -4310,8 +4931,39 @@ class ILBERTechV2(ctk.CTk):
         self.trans_tokenizer.src_lang = s_code
         bos_id = self.trans_tokenizer.get_lang_id(t_code)
 
+        def _prep_sent_for_m2m(raw_s):
+            roman_pfx = ""
+            m_rom = re.match(r"^((?:VIII|VII|VI|IV|III|II|IX|I|V|X)\.\s+)(.+)$", raw_s)
+            core_s = raw_s
+            if m_rom:
+                roman_pfx, core_s = m_rom.group(1), m_rom.group(2).strip()
+            alphas = [c for c in core_s if c.isalpha()]
+            if len(alphas) >= 4 and (sum(1 for c in alphas if c.isupper()) / len(alphas)) >= 0.70:
+                words = core_s.split(" ")
+                norm_words = []
+                for wi, w in enumerate(words):
+                    # Keep short acronyms (<=4 chars, e.g. ANC) or codes containing digits/hyphens (e.g. SJANIF-1144-C)
+                    if (w.isupper() and len(w) <= 4 and w.isalpha()) or (any(ch.isdigit() for ch in w) and any(ch.isalpha() for ch in w)):
+                        norm_words.append(w)
+                    else:
+                        lw = w.replace("I", "ı").replace("İ", "i").lower() if s_code == "tr" else w.lower()
+                        if wi == 0 and lw:
+                            lw = lw[0].upper() + lw[1:]
+                        norm_words.append(lw)
+                core_s = " ".join(norm_words)
+            return roman_pfx, core_s
+
+        def _is_m2m_hallucination(src_s, tr_s):
+            if t_code == "ar":
+                if any(tok in tr_s for tok in ("قوله تعالى", "وَقَوْلُهُ تَعَالَى", "تَعَالَى:", "المقالة السابقة")):
+                    return True
+                if len(re.findall(r"[\u064B-\u065F]", tr_s)) >= 4 and not re.search(r"[\u064B-\u065F]", src_s):
+                    return True
+            return False
+
         # Split long multi-sentence paragraphs into individual sentences so M2M100 never drops sentences or loops
         flat_sentences = []
+        flat_prefixes = []
         line_sentence_ranges = []
         for raw_line in lines_arr:
             clean_line = raw_line.replace("\n", " ").strip()
@@ -4323,7 +4975,10 @@ class ILBERTechV2(ctk.CTk):
             else:
                 sents = [clean_line]
             start_idx = len(flat_sentences)
-            flat_sentences.extend(sents)
+            for s in sents:
+                rpfx, prepped = _prep_sent_for_m2m(s)
+                flat_prefixes.append(rpfx)
+                flat_sentences.append(prepped)
             line_sentence_ranges.append((start_idx, len(flat_sentences)))
 
         translated_flat = []
@@ -4333,16 +4988,45 @@ class ILBERTechV2(ctk.CTk):
             if getattr(self, "cancel_requested", False):
                 raise RuntimeError("__USER_CANCELLED__")
             batch = [s if s else " " for s in flat_sentences[i : i + chunk_size]]
-            encoded = self.trans_tokenizer(batch, return_tensors="pt", padding=True, truncation=True, max_length=256)
+            encoded = self.trans_tokenizer(batch, return_tensors="pt", padding=True, truncation=True, max_length=384)
             gen_tokens = self.trans_model.generate(
                 **encoded,
                 forced_bos_token_id=bos_id,
-                max_new_tokens=256,
+                max_new_tokens=384,
                 no_repeat_ngram_size=3,
                 repetition_penalty=1.25,
             )
             t_chunks = self.trans_tokenizer.batch_decode(gen_tokens, skip_special_tokens=True)
-            translated_flat.extend([c.strip() for c in t_chunks])
+            for j, c in enumerate(t_chunks):
+                tr_out = c.strip()
+                src_j = batch[j]
+                if _is_m2m_hallucination(src_j, tr_out):
+                    try:
+                        retry_src = src_j.rstrip(",;:")
+                        enc1 = self.trans_tokenizer([retry_src], return_tensors="pt", padding=True, truncation=True, max_length=384)
+                        gen1 = self.trans_model.generate(
+                            **enc1,
+                            forced_bos_token_id=bos_id,
+                            max_new_tokens=384,
+                            num_beams=4,
+                            no_repeat_ngram_size=3,
+                            repetition_penalty=1.25,
+                        )
+                        cand1 = self.trans_tokenizer.batch_decode(gen1, skip_special_tokens=True)[0].strip()
+                        if cand1 and not _is_m2m_hallucination(src_j, cand1):
+                            tr_out = cand1
+                        elif hasattr(self, "_run_llm"):
+                            llm_tr = self._run_llm(
+                                f"Translate accurately into {t_code.upper()}. Output ONLY the translation, no commentary.",
+                                retry_src,
+                                max_tokens=512,
+                                temperature=0.0,
+                            )
+                            if llm_tr and not str(llm_tr).startswith("AI Hatasi:") and not _is_m2m_hallucination(src_j, str(llm_tr)):
+                                tr_out = str(llm_tr).strip()
+                    except Exception:
+                        pass
+                translated_flat.append(flat_prefixes[i + j] + tr_out)
             progress = min(100, int((i + chunk_size) / total_sents * 100))
             self.after(0, lambda p=progress, lp=label_prefix: self._log(logbox, f"      -> {lp} {self.t('log_trans_prog')} ({s_code.upper()} ➔ {t_code.upper()}): %{p}"))
 
@@ -5193,6 +5877,8 @@ class ILBERTechV2(ctk.CTk):
                     def _m2m_runner(arr, sc, tc):
                         if (sc, tc) in (("en", "tr"), ("tr", "en")):
                             return self._translate_lines_opus_mt(arr, sc, tc, logbox, label_prefix="DOC")
+                        if sc in ("ar", "ru", "zh", "ja", "ko") or tc in ("ar", "ru", "zh", "ja", "ko"):
+                            return self._translate_lines_m2m100(arr, sc, tc, logbox, label_prefix="DOC")
                         return self._translate_segments_contextual(
                             [{"text": ln} for ln in arr],
                             sc,

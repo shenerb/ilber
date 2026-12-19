@@ -123,6 +123,52 @@ class InductiveEngine:
             ind["categories"][category_id]["theme_id"] = theme_id or None
             self.mgr.save()
 
+    def delete_category(self, category_id: str) -> bool:
+        ind = self.ensure_schema()
+        if category_id not in ind["categories"]:
+            return False
+        self.push_undo(f"delete_category:{category_id}")
+        for cobj in ind["codes"].values():
+            if cobj.get("category_id") == category_id:
+                cobj["category_id"] = None
+        del ind["categories"][category_id]
+        self.mgr.save()
+        return True
+
+    def delete_theme(self, theme_id: str) -> bool:
+        ind = self.ensure_schema()
+        if theme_id not in ind["themes"]:
+            return False
+        self.push_undo(f"delete_theme:{theme_id}")
+        for kobj in ind["categories"].values():
+            if kobj.get("theme_id") == theme_id:
+                kobj["theme_id"] = None
+        del ind["themes"][theme_id]
+        self.mgr.save()
+        return True
+
+    def delete_code(self, code_id: str) -> bool:
+        ind = self.ensure_schema()
+        if code_id not in ind["codes"]:
+            return False
+        self.push_undo(f"delete_code:{code_id}")
+        for iv in self.mgr.data.get("interviews", []):
+            segs = self.mgr.load_interview_transcript(iv)
+            changed = False
+            for s in segs:
+                cids = s.get("codes")
+                if isinstance(cids, list) and code_id in cids:
+                    s["codes"] = [c for c in cids if c != code_id]
+                    changed = True
+            if changed:
+                self.mgr.save_interview_json_only(iv, segs)
+        ind["codes"].pop(code_id, None)
+        aliases = ind.get("code_aliases", {})
+        for k in [ak for ak, av in aliases.items() if av == code_id]:
+            aliases.pop(k, None)
+        self.mgr.save()
+        return True
+
     def rename_item(self, level: str, item_id: str, new_name: str) -> bool:
         clean = str(new_name or "").strip()
         if not clean:
@@ -955,6 +1001,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         self._matrix_group_field = ""
         self._matrix_heatmap = True
         self._matrix_view = "matrix"  # "matrix" or "frequency"
+        self._matrix_cell_mode = "count"  # "count" or "summary"
         self._freq_f_mode = "participants"  # "participants" or "blocks"
         self._freq_layout = "per_theme"  # "per_theme" or "single"
         self._freq_include_ungrouped = False
@@ -1051,6 +1098,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             self._render_matrix()
         elif key == "findings":
             self._render_findings()
+        if hasattr(self.panel, "_apply_pal_recursive"):
+            self.panel._apply_pal_recursive(self)
 
     def _go_to_studio_line(self, iv_id: str, seg_idx: int):
         self.panel._active_iv_id = iv_id
@@ -1210,10 +1259,32 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
             lbl.bind("<B1-Motion>", _motion_drag)
             lbl.bind("<ButtonRelease-1>", _end_drag)
 
+            def _del_code(c_id=cid, c_name=cobj["name"], n_occ=len(occs), has_def=bool(str(cobj.get("definition", "")).strip())):
+                if n_occ > 0 or has_def:
+                    if not messagebox.askyesno(
+                        self.L("Kodu Sil", "Delete Code", "Code löschen"),
+                        self.L(
+                            f"'{c_name}' kodu silinsin mi? ({n_occ} alıntıdan da kaldırılacak.)",
+                            f"Delete code '{c_name}'? (It will also be removed from {n_occ} occurrence(s).)",
+                            f"Code '{c_name}' löschen? (Wird aus {n_occ} Stellen entfernt.)",
+                        ),
+                    ):
+                        return
+                self.engine.delete_code(c_id)
+                self._selected_code_ids.discard(c_id)
+                if self._workshop_focus_code_id == c_id:
+                    self._workshop_focus_code_id = None
+                self._switch_subtab("workshop")
+
+            ctk.CTkButton(
+                row, text="×", width=20, height=20, fg_color="transparent", hover_color="#FEE2E2",
+                text_color="#DC2626", font=ctk.CTkFont(size=12, weight="bold"), command=_del_code,
+            ).pack(side="right", padx=(2, 4))
+
             cat_lbl = self.mgr.get_code_category_theme_label(cid) or self.L("Gruplanmamış", "Ungrouped", "Ungruppiert")
-            if len(cat_lbl) > 20:
-                cat_lbl = cat_lbl[:19] + "…"
-            ctk.CTkLabel(row, text=cat_lbl, width=122, anchor="w", font=ctk.CTkFont(size=9), text_color="#64748B").pack(side="right", padx=(2, 4))
+            if len(cat_lbl) > 18:
+                cat_lbl = cat_lbl[:17] + "…"
+            ctk.CTkLabel(row, text=cat_lbl, width=112, anchor="w", font=ctk.CTkFont(size=9), text_color="#64748B").pack(side="right", padx=(2, 2))
 
         # Merge + Assign controls (NO internal IDs shown in dropdowns)
         act_fr = ctk.CTkFrame(left_col, fg_color="#EEF2FF", corner_radius=8)
@@ -1330,9 +1401,28 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 self.engine.assign_category_to_theme(k_id, new_tid)
                 self._switch_subtab("workshop")
 
+            assigned = [c for c in codes_sorted if c.get("category_id") == kid]
+
+            def _del_cat(k_id=kid, k_name=kobj["name"], n_codes=len(assigned)):
+                if n_codes > 0:
+                    if not messagebox.askyesno(
+                        self.L("Kategoriyi Sil", "Delete Category", "Kategorie löschen"),
+                        self.L(
+                            f"'{k_name}' kategorisi silinsin mi? ({n_codes} kod 'Gruplanmamış kodlar'a taşınacak.)",
+                            f"Delete category '{k_name}'? ({n_codes} codes will move to 'Ungrouped Codes'.)",
+                            f"Kategorie '{k_name}' löschen? ({n_codes} Codes werden nach 'Nicht gruppiert' verschoben.)",
+                        ),
+                    ):
+                        return
+                self.engine.delete_category(k_id)
+                self._switch_subtab("workshop")
+
+            ctk.CTkButton(
+                c_hdr, text="×", width=22, height=22, fg_color="transparent", hover_color="#FEE2E2",
+                text_color="#DC2626", font=ctk.CTkFont(size=12, weight="bold"), command=_del_cat,
+            ).pack(side="right", padx=(4, 0))
             ctk.CTkOptionMenu(c_hdr, variable=tv, values=th_vals, width=130, height=22, font=ctk.CTkFont(size=10), command=_chg_cat_th).pack(side="right")
 
-            assigned = [c for c in codes_sorted if c.get("category_id") == kid]
             if not assigned:
                 ctk.CTkLabel(c_box, text=self.L("   (Kodu buraya sürükleyin veya soldan atayın)", "   (Drag a code here or assign from left)", "   (Code hierher ziehen)"), font=ctk.CTkFont(size=10), text_color="#94A3B8").pack(anchor="w", padx=10, pady=(0, 5))
             else:
@@ -1355,8 +1445,30 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         for tid, tobj in ind["themes"].items():
             t_card = ctk.CTkFrame(mid_scroll, fg_color="#F5F3FF", corner_radius=10, border_width=1, border_color="#DDD6FE")
             t_card.pack(fill="x", pady=5)
-            ctk.CTkLabel(t_card, text=f"🏷️ {tobj['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color="#5B21B6").pack(anchor="w", padx=10, pady=(6, 2))
             t_cats = [k for k in ind["categories"].values() if k.get("theme_id") == tid]
+            t_hdr = ctk.CTkFrame(t_card, fg_color="transparent")
+            t_hdr.pack(fill="x", padx=10, pady=(6, 2))
+            ctk.CTkLabel(t_hdr, text=f"🏷️ {tobj['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color="#5B21B6").pack(side="left")
+
+            def _del_th(t_id=tid, t_name=tobj["name"], n_cats=len(t_cats)):
+                if n_cats > 0:
+                    if not messagebox.askyesno(
+                        self.L("Temayı Sil", "Delete Theme", "Thema löschen"),
+                        self.L(
+                            f"'{t_name}' teması silinsin mi? ({n_cats} kategori 'Temasız Kategoriler'e taşınacak.)",
+                            f"Delete theme '{t_name}'? ({n_cats} categories will move to 'Categories Without Theme'.)",
+                            f"Thema '{t_name}' löschen? ({n_cats} Kategorien werden verschoben.)",
+                        ),
+                    ):
+                        return
+                self.engine.delete_theme(t_id)
+                self._switch_subtab("workshop")
+
+            ctk.CTkButton(
+                t_hdr, text="×", width=22, height=22, fg_color="transparent", hover_color="#FEE2E2",
+                text_color="#DC2626", font=ctk.CTkFont(size=12, weight="bold"), command=_del_th,
+            ).pack(side="right")
+
             if not t_cats:
                 ctk.CTkLabel(t_card, text=self.L("  (Bu temaya henüz kategori atanmadı)", "  (No categories assigned to this theme yet)", "  (Noch keine Kategorien)"), font=ctk.CTkFont(size=10), text_color="#64748B").pack(anchor="w", padx=12, pady=(0, 6))
             else:
@@ -1574,6 +1686,82 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
     # =========================================================================
     # TAB 2: KOD KİTABI (B3)
     # =========================================================================
+    def _check_draft_data_sufficiency(self, occs: list) -> bool:
+        """Rule 2: Return False if coded lines have <15 words or are all questions."""
+        texts = [str(o.get("text", "")).strip() for o in (occs or []) if str(o.get("text", "")).strip()]
+        if not texts:
+            return False
+        total_words = len(" ".join(texts).split())
+        if total_words < 15:
+            return False
+        if all(t.endswith("?") for t in texts):
+            return False
+        return True
+
+    def _validate_draft_suggestion(self, code_name: str, cat_name: str, occs: list, d_v: str, i_v: str, e_v: str, ui_lang: str) -> tuple:
+        """
+        Validate AI codebook draft against Rules 3, 4, 5:
+        - Grounded in coded lines (no ungrounded proper nouns or external concepts/institutions)
+        - Format & non-contradiction between inclusion and exclusion
+        - UI language consistency
+        Returns (ok: bool, reason_code: str)
+        """
+        corpus = " ".join([str(o.get("text", "")) for o in occs] + [str(code_name or ""), str(cat_name or "")])
+        corpus_low = self.mgr._tr_lower(corpus)
+        corpus_tokens = set(re.findall(r"[a-zçğıöşüäöüß]{3,}", corpus_low))
+
+        def _stem_in_corpus(w_low: str) -> bool:
+            if w_low in corpus_tokens or w_low in corpus_low:
+                return True
+            if len(w_low) >= 5 and any(ct.startswith(w_low[:4]) or w_low.startswith(ct[:4]) for ct in corpus_tokens if len(ct) >= 4):
+                return True
+            return False
+
+        # Rule 5: Language sanity
+        joined_out = f"{d_v} {i_v} {e_v}"
+        if re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", joined_out):
+            return False, "lang"
+        if ui_lang == "en" and any(ch in joined_out for ch in "şŞğĞıİçÇ"):
+            return False, "lang"
+        if ui_lang == "tr" and re.search(r"\b(use this code|do not use|when the|definition)\b", joined_out.lower()):
+            return False, "lang"
+
+        # Rule 4: Inclusion vs Exclusion contradiction check
+        _boiler = {
+            "bu", "kodu", "kod", "kodun", "kullanın", "kullanmayın", "kullanılır", "kullanılmaz",
+            "olduğunda", "olmadığında", "durumda", "durumlarda", "yerlerde", "zaman", "için",
+            "olarak", "veya", "ile", "gibi", "dışında", "hariç", "ilgili", "hakkında", "tanım",
+            "use", "this", "code", "when", "not", "do", "does", "for", "and", "or", "the", "that",
+            "verwenden", "sie", "diesen", "nicht", "wenn", "für", "oder", "und", "der", "die", "das",
+        }
+        inc_words = {w for w in re.findall(r"[a-zçğıöşüäöüß]{3,}", self.mgr._tr_lower(i_v)) if w not in _boiler}
+        exc_words = {w for w in re.findall(r"[a-zçğıöşüäöüß]{3,}", self.mgr._tr_lower(e_v)) if w not in _boiler}
+        if inc_words and exc_words:
+            overlap = len(inc_words & exc_words) / max(1, min(len(inc_words), len(exc_words)))
+            if overlap >= 0.75:
+                return False, "contradiction"
+
+        # Rule 3: Grounding check against coded lines
+        # 3a. Mid-sentence capitalized words (proper nouns) not in corpus
+        for sent in (d_v, i_v, e_v):
+            words_raw = re.findall(r"[A-Za-zÇĞIİÖŞÜçğıöşüÄÖÜäöüß]{3,}", sent)
+            for wi, w in enumerate(words_raw):
+                if wi > 0 and w[0].isupper():
+                    if not _stem_in_corpus(self.mgr._tr_lower(w)):
+                        return False, "ungrounded"
+
+        # 3b. Content words (>=4 chars, non-boilerplate) must be grounded in the coded lines
+        out_content = [
+            w for w in re.findall(r"[a-zçğıöşüäöüß]{4,}", self.mgr._tr_lower(joined_out))
+            if w not in _boiler
+        ]
+        if out_content:
+            grounded = sum(1 for w in out_content if _stem_in_corpus(w))
+            if (grounded / len(out_content)) < 0.35:
+                return False, "ungrounded"
+
+        return True, "ok"
+
     def _render_codebook(self):
         ind = self.engine.ensure_schema()
         coll = self.engine.collect_occurrences()
@@ -1673,44 +1861,78 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 if not callable(llm_fn):
                     messagebox.showerror("AI", self.L("Yerel AI motoru (_run_llm) aktif değil.", "Local AI not active.", "KI nicht aktiv."))
                     return
-                if not occs:
-                    messagebox.showinfo(self.L("Bilgi", "Info", "Info"), self.L("Taslak önerisi için kodun en az 1 alıntısı olmalı.", "Code needs at least 1 quote.", "Mindestens 1 Zitat erforderlich."))
+                if not self._check_draft_data_sufficiency(occs):
+                    messagebox.showinfo(
+                        self.L("Yetersiz Veri", "Insufficient Data", "Unzureichende Daten"),
+                        self.L(
+                            "Bu kod için öneri üretecek kadar veri yok. Tanımı kendiniz yazın ya da kodu daha fazla satıra uygulayın.",
+                            "There is not enough data to generate a suggestion for this code. Write the definition yourself or apply the code to more lines.",
+                            "Für diesen Code liegen nicht genügend Daten vor. Schreiben Sie die Definition selbst oder wenden Sie den Code auf mehr Zeilen an.",
+                        ),
+                    )
                     return
+
                 sug_btn.configure(state="disabled", text=self.L("⏳ Hazırlanıyor...", "⏳ Drafting...", "⏳ Läuft..."))
                 q_txt = "\n".join(f"- {o['text']}" for o in occs[:10])
+                cat_id_cur = cobj.get("category_id")
+                cat_name_cur = ind["categories"].get(cat_id_cur, {}).get("name", "") if cat_id_cur else ""
+                ui_lang_cur = getattr(self.panel.app, "ui_lang", "en")
                 target_lang = self.L("Turkish", "English", "German")
                 sys_p = (
                     f"You are a qualitative codebook rule assistant. Write strictly in {target_lang}.\n"
                     "RULES:\n"
-                    "1. Use ONLY information explicitly present in the provided quotes. Do NOT invent or generalize external concepts.\n"
-                    "2. Do NOT repeat, quote, or summarize individual quotes one by one. Write coding rules.\n"
-                    "3. Return ONLY valid JSON with NO markdown or asterisks (**):\n"
-                    '{"definition": "max 2 short sentences", "inclusion": "1 sentence stating when this code is applied", "exclusion": "1 sentence stating when this code is NOT applied"}'
+                    "1. Yalnızca verilen satırlarda geçen bilgiyi kullan. Satırlarda olmayan hiçbir bilgi, kurum, olay ya da kavram ekleme. "
+                    "(Use ONLY information explicitly present in the provided lines. Do NOT add any information, institution, event, or concept not present in the lines.)\n"
+                    "2. definition: exactly 1 short sentence, do NOT repeat the code name.\n"
+                    "3. inclusion: 1 sentence in the form 'Bu kodu ... olduğunda kullanın.' (or 'Use this code when ...' / 'Verwenden Sie diesen Code, wenn ...').\n"
+                    "4. exclusion: 1 sentence in the form 'Bu kodu ... olduğunda kullanmayın.' (or 'Do not use this code when ...' / 'Verwenden Sie diesen Code nicht, wenn ...'), non-contradictory with inclusion.\n"
+                    "5. Return ONLY valid JSON with NO markdown or asterisks (**):\n"
+                    '{"definition": "...", "inclusion": "...", "exclusion": "..."}'
                 )
+                user_p = f"Code: {cobj['name']}\nCategory: {cat_name_cur or '-'}\nLines:\n{q_txt}"
 
                 def _worker():
                     err = None
                     parsed = None
+                    val_reason = "ok"
                     try:
-                        raw = str(llm_fn(sys_p, f"Code: {cobj['name']}\nQuotes:\n{q_txt}", max_tokens=400, temperature=0.1))
+                        raw = str(llm_fn(sys_p, user_p, max_tokens=400, temperature=0.0))
                         m = re.search(r"\{.*\}", raw, re.S)
                         if m:
                             obj = json.loads(m.group(0))
                             d_v = _clean_md(obj.get("definition", ""))
+                            # Keep definition to 1 sentence and strip repeated leading code name
+                            d_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", d_v) if s.strip()]
+                            if d_sents:
+                                d_v = d_sents[0]
                             i_v = _clean_md(obj.get("inclusion", ""))
                             e_v = _clean_md(obj.get("exclusion", ""))
                             if d_v and i_v and e_v:
-                                parsed = (d_v, i_v, e_v)
+                                ok_v, val_reason = self._validate_draft_suggestion(
+                                    cobj["name"], cat_name_cur, occs, d_v, i_v, e_v, ui_lang_cur
+                                )
+                                if ok_v:
+                                    parsed = (d_v, i_v, e_v)
                     except Exception as ex:
                         err = str(ex)
 
                     def _apply_ui():
                         if sug_btn.winfo_exists():
                             sug_btn.configure(state="normal", text=self.L("✨ Taslak öner", "✨ Suggest Draft", "✨ Entwurf vorschlagen"))
+                        if not err and not parsed and val_reason == "ungrounded":
+                            messagebox.showwarning(
+                                self.L("Öneri Reddedildi", "Draft Rejected", "Entwurf abgelehnt"),
+                                self.L(
+                                    "Bu öneri satırlarda olmayan bilgi içeriyor.",
+                                    "This suggestion contains information not present in the coded lines.",
+                                    "Dieser Vorschlag enthält Informationen, die nicht in den Zeilen vorkommen.",
+                                ),
+                            )
+                            return
                         if err or not parsed:
                             messagebox.showinfo(
                                 self.L("Taslak Üretilemedi", "Draft Unavailable", "Kein Entwurf"),
-                                self.L("Model kurallara uygun 3 alanlı JSON kural taslağı üretemedi.", "Model could not produce a compliant 3-field rule draft.", "Kein gültiger Entwurf."),
+                                self.L("Model kurallara uygun kural taslağı üretemedi.", "Model could not produce a compliant rule draft.", "Kein gültiger Entwurf."),
                             )
                             return
                         tag = self.L("[Öneri] ", "[Draft] ", "[Entwurf] ")
@@ -2251,6 +2473,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     ctk.CTkLabel(card, text=f"  [{o['ts']}] \"{o['text']}\"", font=ctk.CTkFont(size=11), text_color="#0F172A", wraplength=520, justify="left").pack(anchor="w", padx=12, pady=(1, 3))
                     if o.get("note"):
                         ctk.CTkLabel(card, text=f"     📌 {o['note']}", font=ctk.CTkFont(size=10), text_color="#92400E").pack(anchor="w", padx=14, pady=(0, 3))
+            if hasattr(self.panel, "_apply_pal_recursive"):
+                self.panel._apply_pal_recursive(q_scroll)
 
         def _do_move_or_merge():
             lv, iid = cur_sel["level"], cur_sel["id"]
@@ -2324,7 +2548,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         if first_item:
             _show_quotes(*first_item)
-        self.status_lbl.configure(text=self.L("4- Tema Hiyerarşisi (verilerden doğrudan).", "4- Theme Hierarchy (direct from data).", "4- Themen-Hierarchie."))
+        tab_no = 5 if self.mgr.data.get("intercoder_enabled") else 4
+        self.status_lbl.configure(text=self.L(f"{tab_no}- Tema Hiyerarşisi (verilerden doğrudan).", f"{tab_no}- Theme Hierarchy (direct from data).", f"{tab_no}- Themen-Hierarchie."))
 
     # =========================================================================
     # TAB 5: MATRİS (B6)
@@ -2444,6 +2669,26 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         hm_var = ctk.BooleanVar(value=self._matrix_heatmap)
         ctk.CTkCheckBox(ctrl, text=self.L("Renk yoğunluğu", "Heatmap", "Farbverlauf"), variable=hm_var, font=ctk.CTkFont(size=11), command=lambda: (setattr(self, "_matrix_heatmap", hm_var.get()), self._switch_subtab("matrix"))).pack(side="left", padx=12)
 
+        ctk.CTkLabel(ctrl, text=self.L("Hücrede göster:", "Show in cell:", "In Zelle zeigen:"), font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(10, 4))
+        ctk.CTkButton(
+            ctrl,
+            text=self.L("Sayı", "Count", "Anzahl"),
+            width=58,
+            height=24,
+            fg_color="#2563EB" if self._matrix_cell_mode == "count" else "#94A3B8",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=lambda: (setattr(self, "_matrix_cell_mode", "count"), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=2)
+        ctk.CTkButton(
+            ctrl,
+            text=self.L("Özet", "Summary", "Zusammenfassung"),
+            width=68,
+            height=24,
+            fg_color="#2563EB" if self._matrix_cell_mode == "summary" else "#94A3B8",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=lambda: (setattr(self, "_matrix_cell_mode", "summary"), self._switch_subtab("matrix")),
+        ).pack(side="left", padx=2)
+
         tree, col_specs, rows, total_p = self._build_matrix_rows_and_cols()
 
         split = ctk.CTkFrame(self.stage, fg_color="transparent")
@@ -2460,17 +2705,109 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         side_scroll = ctk.CTkScrollableFrame(side_q, fg_color="#FFFFFF")
         side_scroll.pack(fill="both", expand=True, padx=6, pady=(0, 6))
 
-        def _show_cell_quotes(row_lbl: str, col_lbl: str, occs: list, col_pcs: list):
+        def _get_cell_sum(rk: str, cl: str) -> str:
+            return str(self.mgr.data.get("matrix_cell_summaries", {}).get(f"{rk}|{cl}", "") or "")
+
+        def _set_cell_sum(rk: str, cl: str, val: str):
+            d = self.mgr.data.setdefault("matrix_cell_summaries", {})
+            clean = str(val or "").strip()
+            if clean:
+                d[f"{rk}|{cl}"] = clean
+            else:
+                d.pop(f"{rk}|{cl}", None)
+            self.mgr.save()
+
+        def _get_row_sum(rk: str) -> str:
+            return str(self.mgr.data.get("matrix_row_summaries", {}).get(rk, "") or "")
+
+        def _set_row_sum(rk: str, val: str):
+            d = self.mgr.data.setdefault("matrix_row_summaries", {})
+            clean = str(val or "").strip()
+            if clean:
+                d[rk] = clean
+            else:
+                d.pop(rk, None)
+            self.mgr.save()
+
+        def _get_col_sum(p_code: str) -> str:
+            return str(self.mgr.data.get("participants", {}).get(p_code, {}).get("fields", {}).get("Manuel Profil Notu", "") or "")
+
+        def _set_col_sum(p_code: str, val: str):
+            pobj = self.mgr.ensure_participant(p_code)
+            pobj.setdefault("fields", {})["Manuel Profil Notu"] = str(val or "").strip()
+            self.mgr.save()
+            if hasattr(self.panel, "_refresh_profiles_table"):
+                try:
+                    self.panel._refresh_profiles_table()
+                except Exception:
+                    pass
+
+        def _show_cell_quotes(r_key: str, row_lbl: str, col_lbl: str, occs: list, col_pcs: list, btn_ref=None, cnt_val=0):
             for w in side_scroll.winfo_children():
                 w.destroy()
             pc_set = set(col_pcs)
             hits = [o for o in occs if o["participant"] in pc_set]
-            ctk.CTkLabel(side_scroll, text=f"{row_lbl} · {col_lbl} ({len(hits)})", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=260).pack(anchor="w", padx=6, pady=4)
+            ctk.CTkLabel(side_scroll, text=f"{row_lbl} · {col_lbl} ({len(hits)})", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=260).pack(anchor="w", padx=6, pady=(4, 2))
+
+            # Mandatory Cell Summary box above quotes (auto-saved)
+            ctk.CTkLabel(side_scroll, text=self.L("📝 Hücre Özeti (Otomatik Kayıt):", "📝 Cell Summary (Auto-save):", "📝 Zellenzusammenfassung:"), font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=6, pady=(4, 2))
+            sum_tb = ctk.CTkTextbox(side_scroll, height=78, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            sum_tb.pack(fill="x", padx=6, pady=(0, 6))
+            sum_tb.insert("1.0", _get_cell_sum(r_key, col_lbl))
+
+            def _save_c_sum(_e=None):
+                txt_v = sum_tb.get("1.0", "end-1c").strip()
+                _set_cell_sum(r_key, col_lbl, txt_v)
+                if btn_ref is not None and btn_ref.winfo_exists():
+                    if self._matrix_cell_mode == "summary":
+                        disp = (txt_v[:11] + "…") if len(txt_v) > 12 else (txt_v or "–")
+                    else:
+                        base_t = str(cnt_val) if cnt_val > 0 else "–"
+                        disp = f"{base_t} 📝" if txt_v else base_t
+                    btn_ref.configure(text=disp)
+
+            sum_tb.bind("<FocusOut>", _save_c_sum)
+            sum_tb.bind("<KeyRelease>", lambda _e: _save_c_sum())
+
+            ctk.CTkLabel(side_scroll, text=self.L("Alıntılar:", "Quotes:", "Zitate:"), font=ctk.CTkFont(size=10, weight="bold"), text_color="#475569").pack(anchor="w", padx=6, pady=(2, 2))
             if not hits:
-                ctk.CTkLabel(side_scroll, text="–", text_color="#94A3B8").pack(pady=16)
+                ctk.CTkLabel(side_scroll, text="–", text_color="#94A3B8").pack(pady=10)
                 return
             for o in hits:
                 ctk.CTkLabel(side_scroll, text=f"[{o['participant']} · {o['ts']}] \"{o['text']}\"", font=ctk.CTkFont(size=11), wraplength=260, justify="left").pack(anchor="w", padx=6, pady=3)
+
+        def _show_row_summary_editor(r_key: str, row_lbl: str, btn_ref=None):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(side_scroll, text=f"📋 {self.L('Satır Özeti', 'Row Summary', 'Zeilenzusammenfassung')}: {row_lbl}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=260).pack(anchor="w", padx=6, pady=(6, 4))
+            ctk.CTkLabel(side_scroll, text=self.L("Tüm katılımcıların bu tema/kategori hakkındaki görüşlerini karşılaştıran özet (Bulgular İskeleti'ne otomatik eklenir):", "Cross-participant summary for this theme/category (auto-inserted into Findings Skeleton):", "Zusammenfassung (wird in Ergebnisstruktur übernommen):"), font=ctk.CTkFont(size=10), text_color="#475569", wraplength=260, justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+            r_tb = ctk.CTkTextbox(side_scroll, height=150, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            r_tb.pack(fill="x", padx=6, pady=4)
+            r_tb.insert("1.0", _get_row_sum(r_key))
+
+            def _save_r_sum(_e=None):
+                txt_v = r_tb.get("1.0", "end-1c").strip()
+                _set_row_sum(r_key, txt_v)
+                if btn_ref is not None and btn_ref.winfo_exists():
+                    btn_ref.configure(text=("📝 " + (txt_v[:9] + "…" if len(txt_v) > 9 else txt_v)) if txt_v else "+")
+
+            r_tb.bind("<FocusOut>", _save_r_sum)
+            r_tb.bind("<KeyRelease>", lambda _e: _save_r_sum())
+
+        def _show_col_summary_editor(p_code: str):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(side_scroll, text=f"👤 {self.L('Vaka Özeti', 'Case Summary', 'Fallzusammenfassung')}: {p_code}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A").pack(anchor="w", padx=6, pady=(6, 4))
+            ctk.CTkLabel(side_scroll, text=self.L("Katılımcının tüm görüşmesine dair genel özet (4. Katılımcı Profilleri › Manuel Profil Notu ile aynı veridir):", "Overall interview case summary (synced with Tab 4 › Manual Profile Note):", "Gesamtzusammenfassung (synchron mit Tab 4):"), font=ctk.CTkFont(size=10), text_color="#475569", wraplength=260, justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+            c_tb = ctk.CTkTextbox(side_scroll, height=150, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            c_tb.pack(fill="x", padx=6, pady=4)
+            c_tb.insert("1.0", _get_col_sum(p_code))
+
+            def _save_col_s(_e=None):
+                _set_col_sum(p_code, c_tb.get("1.0", "end-1c").strip())
+
+            c_tb.bind("<FocusOut>", _save_col_s)
+            c_tb.bind("<KeyRelease>", lambda _e: _save_col_s())
 
         import tkinter as tk
         # Frozen corner + header + left column + scrollable body using synchronized Canvases
@@ -2486,11 +2823,14 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         corner.pack_propagate(False)
         ctk.CTkLabel(corner, text=self.L("Başlık", "Item", "Element"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=8)
 
+        pal = self.panel._theme_pal() if hasattr(self.panel, "_theme_pal") else {"canvas_bg": "#F8FAFC", "card_bg": "#FFFFFF", "card_border": "#E2E8F0", "card_shadow": "#E2E8F0", "card_title": "#0F172A", "card_desc": "#64748B", "is_dark": False}
+        is_dark = pal.get("is_dark", False)
+
         hdr_canvas = tk.Canvas(mat_wrap, height=row_h, bg="#0F172A", highlightthickness=0)
         hdr_canvas.grid(row=0, column=1, sticky="ew")
-        left_canvas = tk.Canvas(mat_wrap, width=left_w, bg="#F8FAFC", highlightthickness=0)
+        left_canvas = tk.Canvas(mat_wrap, width=left_w, bg=pal["canvas_bg"] if is_dark else "#F8FAFC", highlightthickness=0)
         left_canvas.grid(row=1, column=0, sticky="ns")
-        body_canvas = tk.Canvas(mat_wrap, bg="#FFFFFF", highlightthickness=0)
+        body_canvas = tk.Canvas(mat_wrap, bg=pal["card_bg"] if is_dark else "#FFFFFF", highlightthickness=0)
         body_canvas.grid(row=1, column=1, sticky="nsew")
 
         vbar = ctk.CTkScrollbar(mat_wrap, orientation="vertical")
@@ -2512,14 +2852,26 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         hdr_inner = ctk.CTkFrame(hdr_canvas, fg_color="#0F172A", corner_radius=0)
         hdr_canvas.create_window((0, 0), window=hdr_inner, anchor="nw")
-        left_inner = ctk.CTkFrame(left_canvas, fg_color="#F8FAFC", corner_radius=0)
+        left_inner = ctk.CTkFrame(left_canvas, fg_color=pal["canvas_bg"] if is_dark else "#F8FAFC", corner_radius=0)
         left_canvas.create_window((0, 0), window=left_inner, anchor="nw")
-        body_inner = ctk.CTkFrame(body_canvas, fg_color="#FFFFFF", corner_radius=0)
+        body_inner = ctk.CTkFrame(body_canvas, fg_color=pal["card_bg"] if is_dark else "#FFFFFF", corner_radius=0)
         body_canvas.create_window((0, 0), window=body_inner, anchor="nw")
 
-        all_cols = col_specs + [(self.L("Toplam", "Total", "Gesamt"), None), (self.L("Katılım", "Part.", "Teiln."), None)]
-        for clbl, _ in all_cols:
-            ctk.CTkLabel(hdr_inner, text=clbl, width=col_w, height=row_h, font=ctk.CTkFont(size=10, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=1)
+        all_cols = col_specs + [
+            (self.L("Toplam", "Total", "Gesamt"), None),
+            (self.L("Katılım", "Part.", "Teiln."), None),
+            (self.L("Özet", "Summary", "Zus."), None),
+        ]
+        for clbl, g_pcs in all_cols:
+            is_single_p_col = bool(g_pcs and len(g_pcs) == 1 and not self._matrix_group_field)
+            if is_single_p_col:
+                ctk.CTkButton(
+                    hdr_inner, text=clbl, width=col_w, height=row_h, fg_color="transparent", hover_color="#1E293B",
+                    font=ctk.CTkFont(size=10, weight="bold"), text_color="#93C5FD", corner_radius=0,
+                    command=lambda pc=g_pcs[0]: _show_col_summary_editor(pc),
+                ).pack(side="left", padx=1)
+            else:
+                ctk.CTkLabel(hdr_inner, text=clbl, width=col_w, height=row_h, font=ctk.CTkFont(size=10, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=1)
 
         max_cell = 1
         for _, _, _, occs, _ in rows:
@@ -2531,47 +2883,64 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         def _heat_color(cnt: int):
             if cnt <= 0 or not self._matrix_heatmap:
-                return "#FFFFFF", "#0F172A"
+                return (pal["card_bg"], pal["card_title"]) if is_dark else ("#FFFFFF", "#0F172A")
             ratio = cnt / max(1, max_cell)
             if ratio >= 0.75:
-                return "#1E40AF", "#FFFFFF"
+                return "#4F46E5" if is_dark else "#1E40AF", "#FFFFFF"
             if ratio >= 0.45:
-                return "#60A5FA", "#0F172A"
-            return "#DBEAFE", "#1E3A8A"
+                return ("#3730A3", "#FFFFFF") if is_dark else ("#60A5FA", "#0F172A")
+            return ("#1E1B4B", "#A5B4FC") if is_dark else ("#DBEAFE", "#1E3A8A")
 
         for r_key, r_lbl, is_exp_hdr, occs, _ in rows:
             # Left frozen label
-            lf = ctk.CTkFrame(left_inner, fg_color="#E2E8F0" if is_exp_hdr else "#F8FAFC", width=left_w, height=row_h, corner_radius=0)
+            lf = ctk.CTkFrame(left_inner, fg_color=(pal["card_shadow"] if is_exp_hdr else pal["canvas_bg"]) if is_dark else ("#E2E8F0" if is_exp_hdr else "#F8FAFC"), width=left_w, height=row_h, corner_radius=0)
             lf.pack(fill="x", pady=1)
             lf.pack_propagate(False)
             if is_exp_hdr and r_key.startswith("T:"):
                 tid = r_key.split(":", 1)[1]
                 ctk.CTkButton(
-                    lf, text=r_lbl, anchor="w", fg_color="transparent", hover_color="#CBD5E1", text_color="#1E3A8A",
+                    lf, text=r_lbl, anchor="w", fg_color="transparent", hover_color=pal["card_border"] if is_dark else "#CBD5E1", text_color=pal["card_title"] if is_dark else "#1E3A8A",
                     font=ctk.CTkFont(size=11, weight="bold"),
                     command=lambda t_id=tid: (self._matrix_expanded_themes.symmetric_difference_update({t_id}), self._switch_subtab("matrix")),
                 ).pack(fill="both", expand=True, padx=4)
             else:
-                ctk.CTkLabel(lf, text=r_lbl, anchor="w", font=ctk.CTkFont(size=11, weight="bold" if not r_lbl.startswith(" ") else "normal"), text_color="#0F172A").pack(fill="both", expand=True, padx=8)
+                ctk.CTkLabel(lf, text=r_lbl, anchor="w", font=ctk.CTkFont(size=11, weight="bold" if not r_lbl.startswith(" ") else "normal"), text_color=pal["card_title"] if is_dark else "#0F172A").pack(fill="both", expand=True, padx=8)
 
             # Body cells row
-            bf = ctk.CTkFrame(body_inner, fg_color="#FFFFFF", height=row_h, corner_radius=0)
+            bf = ctk.CTkFrame(body_inner, fg_color=pal["card_bg"] if is_dark else "#FFFFFF", height=row_h, corner_radius=0)
             bf.pack(fill="x", pady=1)
             for c_lbl, g_pcs in col_specs:
                 pc_set = set(g_pcs)
                 cnt = sum(1 for o in occs if o["participant"] in pc_set)
+                c_sum_txt = _get_cell_sum(r_key, c_lbl)
                 bg_c, fg_c = _heat_color(cnt)
-                ctk.CTkButton(
-                    bf, text=str(cnt) if cnt > 0 else "–", width=col_w, height=row_h - 2, corner_radius=3,
-                    fg_color=bg_c, hover_color="#93C5FD", text_color=fg_c if cnt > 0 else "#94A3B8",
-                    font=ctk.CTkFont(size=11, weight="bold" if cnt > 0 else "normal"),
-                    command=lambda rl=r_lbl, cl=c_lbl, oc=occs, gp=g_pcs: _show_cell_quotes(rl, cl, oc, gp),
-                ).pack(side="left", padx=1)
+                if self._matrix_cell_mode == "summary":
+                    cell_disp = (c_sum_txt[:11] + "…") if len(c_sum_txt) > 12 else (c_sum_txt or "–")
+                else:
+                    base_t = str(cnt) if cnt > 0 else "–"
+                    cell_disp = f"{base_t} 📝" if c_sum_txt else base_t
+                c_btn = ctk.CTkButton(
+                    bf, text=cell_disp, width=col_w, height=row_h - 2, corner_radius=3,
+                    fg_color=bg_c, hover_color="#4338CA" if is_dark else "#93C5FD",
+                    text_color=fg_c if (cnt > 0 or c_sum_txt) else (pal["card_desc"] if is_dark else "#94A3B8"),
+                    font=ctk.CTkFont(size=10 if self._matrix_cell_mode == "summary" else 11, weight="bold" if (cnt > 0 or c_sum_txt) else "normal"),
+                )
+                c_btn.configure(command=lambda rk=r_key, rl=r_lbl, cl=c_lbl, oc=occs, gp=g_pcs, b=c_btn, cv=cnt: _show_cell_quotes(rk, rl, cl, oc, gp, b, cv))
+                c_btn.pack(side="left", padx=1)
 
             tot_b = len(occs)
             part_cnt = len({o["participant"] for o in occs})
-            ctk.CTkLabel(bf, text=str(tot_b), width=col_w, height=row_h - 2, fg_color="#F1F5F9", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=1)
-            ctk.CTkLabel(bf, text=f"{part_cnt} / {total_p}", width=col_w, height=row_h - 2, fg_color="#F1F5F9", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=1)
+            ctk.CTkLabel(bf, text=str(tot_b), width=col_w, height=row_h - 2, fg_color=pal["canvas_bg"] if is_dark else "#F1F5F9", text_color=pal["card_title"] if is_dark else "#0F172A", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=1)
+            ctk.CTkLabel(bf, text=f"{part_cnt} / {total_p}", width=col_w, height=row_h - 2, fg_color=pal["canvas_bg"] if is_dark else "#F1F5F9", text_color=pal["card_title"] if is_dark else "#0F172A", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=1)
+            r_sum_txt = _get_row_sum(r_key)
+            r_sum_btn = ctk.CTkButton(
+                bf, text=("📝 " + (r_sum_txt[:9] + "…" if len(r_sum_txt) > 9 else r_sum_txt)) if r_sum_txt else "+",
+                width=col_w, height=row_h - 2, corner_radius=3,
+                fg_color=pal["canvas_bg"] if is_dark else "#EEF2FF", hover_color="#4338CA" if is_dark else "#C7D2FE",
+                text_color=pal["card_title"] if is_dark else "#1E3A8A", font=ctk.CTkFont(size=10, weight="bold"),
+            )
+            r_sum_btn.configure(command=lambda rk=r_key, rl=r_lbl, b=r_sum_btn: _show_row_summary_editor(rk, rl, b))
+            r_sum_btn.pack(side="left", padx=1)
 
         def _update_scroll_regions(_e=None):
             body_canvas.configure(scrollregion=body_canvas.bbox("all"))
@@ -2906,11 +3275,57 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     bits.append(v)
             return ", ".join(bits)
 
-        def _pick_quotes(occs: list):
-            q_marked = [o for o in occs if o.get("is_quote")]
-            if q_marked:
-                return q_marked[:max_quotes], False
-            return occs[:max_quotes], True
+        def _pick_quotes(occs: list, code_id: str = None):
+            if not occs or max_quotes <= 0:
+                return [], True
+            ex_ids = set()
+            if code_id and code_id in ind["codes"]:
+                ex_ids = set(ind["codes"][code_id].get("example_quote_ids") or [])
+
+            def _okey(o):
+                return (str(o.get("iv_id", "")), str(o.get("seg_id", "")), float(o.get("start") or 0.0), str(o.get("text", "")))
+
+            # Priority 1: Codebook example_quote_ids, then Quote-marked rows
+            ex_list = [o for o in occs if ex_ids and (o.get("seg_id") in ex_ids or o.get("id") in ex_ids)]
+            qm_list = [o for o in occs if o.get("is_quote")]
+            selected = []
+            seen = set()
+            for o in ex_list + qm_list:
+                k = _okey(o)
+                if k not in seen:
+                    seen.add(k)
+                    selected.append(o)
+                    if len(selected) >= max_quotes:
+                        return selected, False
+
+            had_priority = len(selected) > 0
+            # Priority 2: Round-robin across participants, ordered by timestamp within each participant
+            by_p = {}
+            for o in occs:
+                if _okey(o) in seen:
+                    continue
+                by_p.setdefault(str(o.get("participant", "")), []).append(o)
+            for p_k in by_p:
+                by_p[p_k].sort(key=lambda o: (float(o.get("start") or 0.0), str(o.get("iv_id", ""))))
+            p_order = sorted(by_p.keys())
+            round_idx = 0
+            while len(selected) < max_quotes:
+                added_in_round = False
+                for p_k in p_order:
+                    if round_idx < len(by_p[p_k]):
+                        o = by_p[p_k][round_idx]
+                        k = _okey(o)
+                        if k not in seen:
+                            seen.add(k)
+                            selected.append(o)
+                            added_in_round = True
+                            if len(selected) >= max_quotes:
+                                break
+                if not added_in_round:
+                    break
+                round_idx += 1
+
+            return selected, (not had_priority)
 
         return tree, ind, total_p, _p_meta, _pick_quotes
 
@@ -2992,6 +3407,9 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 t_num = st_sec + t_i
                 t_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else "")
                 lines.append(f"{t_num}. {tn['name']}{t_tag}   [{tn['participants']}/{total_p} · {tn['blocks']} blok]")
+                t_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"T:{tn['id']}", "") or "").strip()
+                if t_rsum:
+                    lines.append(f"  {self.L('Özet:', 'Summary:', 'Zusammenfassung:')} {t_rsum}")
                 if inc_freq and tn["id"] in ft_by_tid and ft_by_tid[tn["id"]]["rows"]:
                     tt = ft_by_tid[tn["id"]]
                     lines.append(self.L(
@@ -3008,12 +3426,15 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 for k_i, kn in enumerate(tn["categories"], 1):
                     k_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else "")
                     lines.append(f"  {t_num}.{k_i} {kn['name']}{k_tag}   [{kn['participants']}/{total_p} · {kn['blocks']} blok]")
+                    k_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"K:{kn['id']}", "") or "").strip()
+                    if k_rsum:
+                        lines.append(f"    {self.L('Özet:', 'Summary:', 'Zusammenfassung:')} {k_rsum}")
                     for cn in kn["codes"]:
                         c_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else "")
                         if show_codes_v.get():
                             d_val = str(cn.get("definition", "") or "").strip() or miss_def_lbl
                             lines.append(f"    • {cn['name']}{c_tag} ({cn['participants']}/{total_p} · {cn['blocks']}) — {d_val}")
-                        qs, fallback = _pick_quotes(cn["occs"])
+                        qs, fallback = _pick_quotes(cn["occs"], cn.get("id"))
                         if fallback and qs:
                             lines.append(f"      [{self.L('alıntı seçilmedi', 'no quote selected', 'kein Zitat gewählt')}]")
                         for o in qs:
@@ -3028,7 +3449,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 else:
                     for cn in tree["ungrouped_codes"]:
                         lines.append(f"  • {cn['name']} ({cn['participants']}/{total_p} · {cn['blocks']})")
-                        qs, _ = _pick_quotes(cn["occs"])
+                        qs, _ = _pick_quotes(cn["occs"], cn.get("id"))
                         for o in qs:
                             lines.append(f"      \"{o['text']}\" ({_p_meta(o['participant'])}, {o['ts']})")
                 lines.append("")
@@ -3042,7 +3463,8 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
 
         ctk.CTkButton(cfg_bar, text=self.L("↻ Ön İzlemeyi Güncelle", "↻ Update Preview", "↻ Vorschau"), height=26, fg_color="#2563EB", font=ctk.CTkFont(size=11, weight="bold"), command=_refresh_preview).pack(side="right", padx=8)
         _refresh_preview()
-        self.status_lbl.configure(text=self.L("6- Bulgular İskeleti ön izlemesi hazır.", "6- Findings Skeleton preview ready.", "6- Ergebnisstruktur bereit."))
+        tab_no = 7 if self.mgr.data.get("intercoder_enabled") else 6
+        self.status_lbl.configure(text=self.L(f"{tab_no}- Bulgular İskeleti ön izlemesi hazır.", f"{tab_no}- Findings Skeleton preview ready.", f"{tab_no}- Ergebnisstruktur bereit."))
 
     # =========================================================================
     # B6 EXPORTS: WORD (.docx), EXCEL (.xlsx), REFI-QDA (.qdpx)
@@ -3262,24 +3684,46 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
         elif key == "matrix":
             out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Matrix.docx")
             tree, col_specs, rows, total_p = self._build_matrix_rows_and_cols()
-            doc.add_heading(f"{proj_name} — {self.L('İçeriksel Matris', 'Content Matrix', 'Inhaltsmatrix')}", level=1)
-            tbl = doc.add_table(rows=1, cols=3 + len(col_specs))
-            tbl.style = "Table Grid"
-            hdr = tbl.rows[0].cells
-            hdr[0].text = self.L("Başlık", "Item", "Element")
-            for i, (clbl, _) in enumerate(col_specs, 1):
-                hdr[i].text = clbl
-            hdr[1 + len(col_specs)].text = self.L("Toplam", "Total", "Gesamt")
-            hdr[2 + len(col_specs)].text = self.L("Katılım", "Participation", "Teilnahme")
-            for _, r_lbl, _, occs, _ in rows:
-                r = tbl.add_row().cells
-                r[0].text = r_lbl
-                for i, (_, g_pcs) in enumerate(col_specs, 1):
-                    pc_set = set(g_pcs)
-                    cnt = sum(1 for o in occs if o["participant"] in pc_set)
-                    r[i].text = str(cnt) if cnt > 0 else "–"
-                r[1 + len(col_specs)].text = str(len(occs))
-                r[2 + len(col_specs)].text = f"{len({o['participant'] for o in occs})} / {total_p}"
+            is_sum_mode = (getattr(self, "_matrix_cell_mode", "count") == "summary")
+            cell_sums = self.mgr.data.get("matrix_cell_summaries", {})
+            row_sums = self.mgr.data.get("matrix_row_summaries", {})
+            if is_sum_mode:
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Ozet_Matrisi.docx")
+                doc.add_heading(f"{proj_name} — {self.L('Özet Matrisi', 'Summary Matrix', 'Zusammenfassungsmatrix')}", level=1)
+                tbl = doc.add_table(rows=1, cols=2 + len(col_specs))
+                tbl.style = "Table Grid"
+                hdr = tbl.rows[0].cells
+                hdr[0].text = self.L("Başlık", "Item", "Element")
+                for i, (clbl, _) in enumerate(col_specs, 1):
+                    hdr[i].text = clbl
+                hdr[1 + len(col_specs)].text = self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")
+                for r_key, r_lbl, _, occs, _ in rows:
+                    r = tbl.add_row().cells
+                    r[0].text = r_lbl
+                    for i, (clbl, _) in enumerate(col_specs, 1):
+                        r[i].text = str(cell_sums.get(f"{r_key}|{clbl}", "") or "–")
+                    r[1 + len(col_specs)].text = str(row_sums.get(r_key, "") or "–")
+            else:
+                doc.add_heading(f"{proj_name} — {self.L('İçeriksel Matris', 'Content Matrix', 'Inhaltsmatrix')}", level=1)
+                tbl = doc.add_table(rows=1, cols=4 + len(col_specs))
+                tbl.style = "Table Grid"
+                hdr = tbl.rows[0].cells
+                hdr[0].text = self.L("Başlık", "Item", "Element")
+                for i, (clbl, _) in enumerate(col_specs, 1):
+                    hdr[i].text = clbl
+                hdr[1 + len(col_specs)].text = self.L("Toplam", "Total", "Gesamt")
+                hdr[2 + len(col_specs)].text = self.L("Katılım", "Participation", "Teilnahme")
+                hdr[3 + len(col_specs)].text = self.L("Özet", "Summary", "Zus.")
+                for r_key, r_lbl, _, occs, _ in rows:
+                    r = tbl.add_row().cells
+                    r[0].text = r_lbl
+                    for i, (_, g_pcs) in enumerate(col_specs, 1):
+                        pc_set = set(g_pcs)
+                        cnt = sum(1 for o in occs if o["participant"] in pc_set)
+                        r[i].text = str(cnt) if cnt > 0 else "–"
+                    r[1 + len(col_specs)].text = str(len(occs))
+                    r[2 + len(col_specs)].text = f"{len({o['participant'] for o in occs})} / {total_p}"
+                    r[3 + len(col_specs)].text = str(row_sums.get(r_key, "") or "–")
 
         else:  # findings
             out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Findings_Skeleton.docx")
@@ -3315,6 +3759,12 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 t_num = st_sec + t_i
                 t_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if tn["participants"] == 1 else "")
                 doc.add_heading(f"{t_num}. {tn['name']}{t_tag}", level=1)
+                t_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"T:{tn['id']}", "") or "").strip()
+                if t_rsum:
+                    p_ts = doc.add_paragraph()
+                    r_ts_lbl = p_ts.add_run(self.L("Özet: ", "Summary: ", "Zusammenfassung: "))
+                    r_ts_lbl.bold = True
+                    p_ts.add_run(t_rsum)
                 if inc_freq and tn["id"] in ft_by_tid and ft_by_tid[tn["id"]]["rows"]:
                     tt = ft_by_tid[tn["id"]]
                     note_txt = self.L(f"Not: n = {fdata['coded_n']} görüşme", f"Note: n = {fdata['coded_n']} interviews", f"Hinweis: n = {fdata['coded_n']} Interviews")
@@ -3337,6 +3787,12 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                 for k_i, kn in enumerate(tn["categories"], 1):
                     k_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if kn["participants"] == 1 else "")
                     doc.add_heading(f"{t_num}.{k_i} {kn['name']}{k_tag}", level=2)
+                    k_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"K:{kn['id']}", "") or "").strip()
+                    if k_rsum:
+                        p_ks = doc.add_paragraph()
+                        r_ks_lbl = p_ks.add_run(self.L("Özet: ", "Summary: ", "Zusammenfassung: "))
+                        r_ks_lbl.bold = True
+                        p_ks.add_run(k_rsum)
                     for cn in kn["codes"]:
                         c_tag = "" if single_file_mode else (self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if cn["participants"] == 1 else "")
                         if show_codes:
@@ -3345,7 +3801,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                             rc_b.bold = True
                             d_val = str(cn.get("definition", "") or "").strip() or miss_def_lbl
                             pc_d.add_run(f": {d_val}")
-                        qs, fallback = _pick_quotes(cn["occs"])
+                        qs, fallback = _pick_quotes(cn["occs"], cn.get("id"))
                         if fallback and qs:
                             p_fb = doc.add_paragraph()
                             p_fb.paragraph_format.left_indent = Inches(0.25)
@@ -3368,7 +3824,7 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     for cn in tree["ungrouped_codes"]:
                         p_u = doc.add_paragraph()
                         p_u.add_run(cn["name"]).bold = True
-                        qs, _ = _pick_quotes(cn["occs"])
+                        qs, _ = _pick_quotes(cn["occs"], cn.get("id"))
                         for o in qs:
                             pq = doc.add_paragraph()
                             pq.paragraph_format.left_indent = Inches(0.35)
@@ -3515,12 +3971,23 @@ class InductiveAQDAWorkspace(ctk.CTkFrame):
                     ws.append(row_vals)
 
         else:  # matrix or findings summary table
-            ws.title = self.L("Matris", "Matrix", "Matrix")
             tree, col_specs, rows, total_p = self._build_matrix_rows_and_cols()
-            ws.append([self.L("Başlık", "Item", "Element")] + [cl for cl, _ in col_specs] + [self.L("Toplam Blok", "Total Blocks", "Gesamtblöcke"), self.L("Katılım", "Participation", "Teilnahme")])
-            for _, r_lbl, _, occs, _ in rows:
-                vals = [sum(1 for o in occs if o["participant"] in set(gp)) for _, gp in col_specs]
-                ws.append([r_lbl] + vals + [len(occs), len({o["participant"] for o in occs})])
+            is_sum_mode = (getattr(self, "_matrix_cell_mode", "count") == "summary")
+            cell_sums = self.mgr.data.get("matrix_cell_summaries", {})
+            row_sums = self.mgr.data.get("matrix_row_summaries", {})
+            if is_sum_mode:
+                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Ozet_Matrisi.xlsx")
+                ws.title = self.L("Özet Matrisi", "Summary Matrix", "Zusammenfassungsmatrix")[:31]
+                ws.append([self.L("Başlık", "Item", "Element")] + [cl for cl, _ in col_specs] + [self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")])
+                for r_key, r_lbl, _, occs, _ in rows:
+                    vals = [str(cell_sums.get(f"{r_key}|{cl}", "") or "–") for cl, _ in col_specs]
+                    ws.append([r_lbl] + vals + [str(row_sums.get(r_key, "") or "–")])
+            else:
+                ws.title = self.L("Matris", "Matrix", "Matrix")
+                ws.append([self.L("Başlık", "Item", "Element")] + [cl for cl, _ in col_specs] + [self.L("Toplam Blok", "Total Blocks", "Gesamtblöcke"), self.L("Katılım", "Participation", "Teilnahme"), self.L("Özet", "Summary", "Zus.")])
+                for r_key, r_lbl, _, occs, _ in rows:
+                    vals = [sum(1 for o in occs if o["participant"] in set(gp)) for _, gp in col_specs]
+                    ws.append([r_lbl] + vals + [len(occs), len({o["participant"] for o in occs}), str(row_sums.get(r_key, "") or "–")])
 
         wb.save(out_path)
         from ilber_field_project import open_path_crossplatform

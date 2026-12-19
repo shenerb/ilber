@@ -351,7 +351,9 @@ class FieldProjectManager:
             self.ensure_participant(c)
 
         code_tag = "_".join(codes[:3])
-        base_slug = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ]+", "_", os.path.basename(doc_path).rsplit(".", 1)[0]).strip("_")[:32] or "IceAktarim"
+        import unicodedata
+        raw_stem = unicodedata.normalize("NFC", os.path.basename(doc_path).rsplit(".", 1)[0])
+        base_slug = re.sub(r"[^A-Za-z0-9_\-çğıöşüÇĞİÖŞÜ]+", "_", raw_stem).strip("_")[:32] or "IceAktarim"
         stamp = datetime.datetime.now().strftime("%H%M%S")
         iv_folder_name = f"{code_tag}_{base_slug}_{stamp}"
         iv_dir = os.path.join(self.interviews_dir, iv_folder_name)
@@ -467,7 +469,7 @@ class FieldProjectManager:
             if general_note is not None:
                 iv_rec["general_note"] = general_note
             if segments:
-                iv_rec["duration_sec"] = max(float(iv_rec.get("duration_sec", 0.0)), float(segments[-1].get("end", 0.0)))
+                iv_rec["duration_sec"] = max(float(iv_rec.get("duration_sec") or 0.0), float(segments[-1].get("end", 0.0)))
             tp = self.abs_path(iv_rec["transcript_rel"])
             os.makedirs(os.path.dirname(tp), exist_ok=True)
             tmp_tp = tp + ".tmp"
@@ -1270,9 +1272,10 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
     """Full project-based qualitative research studio for FIELD (embedded inside main UI)."""
 
     def __init__(self, parent, master_app, project_dir: str, transcribe_fn=None, diarize_fn=None, lang_map=None, L_fn=None, embedded_transcribe=False):
-        super().__init__(parent, fg_color="#F8FAFC", corner_radius=0)
         self.app = master_app
         self._L_fn = L_fn or getattr(master_app, "L", None)
+        pal = self._theme_pal()
+        super().__init__(parent, fg_color=pal["canvas_bg"], corner_radius=0)
         self.embedded_transcribe = embedded_transcribe
         self.mgr = FieldProjectManager(project_dir)
         self.transcribe_fn = transcribe_fn
@@ -1306,6 +1309,158 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         self._build_ui()
         self.refresh_all()
+
+    def _theme_pal(self) -> dict:
+        """Return active theme colors from master_app (supports all 6 themes)."""
+        tname = getattr(self.app, "active_theme_name", "1 · Executive Slate")
+        th = {}
+        fcfg = {}
+        if hasattr(self.app, "_get_theme_defs"):
+            defs = self.app._get_theme_defs()
+            th = defs.get(tname, defs.get("1 · Executive Slate", {}))
+        if hasattr(self.app, "_get_frosted_cfg"):
+            fcfg = self.app._get_frosted_cfg(tname)
+        return {
+            "canvas_bg": th.get("canvas_bg", "#F8FAFC"),
+            "card_bg": th.get("card_bg", "#FFFFFF"),
+            "card_border": th.get("card_border", "#E2E8F0"),
+            "card_shadow": th.get("card_shadow", "#E2E8F0"),
+            "card_title": th.get("card_title", "#0F172A"),
+            "card_desc": th.get("card_desc", "#64748B"),
+            "btn_bg": fcfg.get("btn_bg", "#2563EB"),
+            "btn_hov": fcfg.get("sb_btn_hov", "#1D4ED8"),
+            "btn_fg": fcfg.get("btn_fg", "#FFFFFF"),
+            "is_dark": tname in ("5 · Royal Gold LEX",),
+        }
+
+    def _apply_pal_recursive(self, root_w):
+        """Harmonize hardcoded light-mode colors inside FIELD sub-tabs with the active theme palette."""
+        import tkinter as tk
+        pal = self._theme_pal()
+        is_dark = pal["is_dark"]
+        light_cards = {"#FFFFFF", "#FFF"}
+        light_surfaces = {"#F8FAFC", "#F1F5F9", "#F9FAFB", "#F9F9FA", "#EEF2FF", "#EFF6FF", "#FFFBEB", "#FEFCE8", "#FEF3C7", "#FEF9C3", "#F0FDF4", "#FFF7ED", "#EDE9FE", "#E0E7FF", "#DBEAFE", "#F3E8FF", "#F5F3FF", "#FEF2F2", "#E0F2FE", "#D1FAE5"}
+        light_borders = {"#E2E8F0", "#CBD5E1", "#E5E7EB", "#C7D2FE", "#FDE68A", "#BFDBFE", "#FECACA", "#BBF7D0", "#FED7AA"}
+        dark_texts = {"#0F172A", "#1E293B", "#334155", "#111827", "#1E3A8A", "#1D4ED8", "#3730A3", "#92400E", "#065F46", "#166534", "#991B1B", "#9A3412", "#1E1B4B", "#5B21B6", "#6B21A8", "#0369A1", "#0F766E", "#047857", "#B45309", "GRAY10", "GRAY14"}
+        muted_texts = {"#475569", "#64748B", "#6B7280", "#78350F"}
+
+        def _u(val):
+            if isinstance(val, (list, tuple)) and val:
+                val = val[0]
+            return str(val).upper() if isinstance(val, str) else ""
+
+        stack = [root_w]
+        while stack:
+            w = stack.pop()
+            try:
+                stack.extend(w.winfo_children())
+            except Exception:
+                continue
+            if isinstance(w, tk.Canvas) and not isinstance(w, ctk.CTkBaseClass):
+                if is_dark:
+                    try:
+                        bg = _u(w.cget("bg"))
+                        if bg in light_cards or bg in light_surfaces:
+                            w.configure(bg=pal["card_bg"])
+                    except Exception:
+                        pass
+                continue
+            if not isinstance(w, (ctk.CTkBaseClass, ctk.CTkScrollableFrame)):
+                continue
+            try:
+                fg = w.cget("fg_color") if hasattr(w, "cget") else None
+            except Exception:
+                fg = None
+            fgu = _u(fg)
+
+            if isinstance(w, ctk.CTkScrollableFrame):
+                if is_dark:
+                    target_c = pal["card_bg"] if fgu in light_cards else (pal["canvas_bg"] if fgu in light_surfaces else pal["card_bg"])
+                    try:
+                        w.configure(fg_color=target_c)
+                        tk.Frame.configure(w, bg=target_c)
+                        if hasattr(w, "_parent_canvas"):
+                            w._parent_canvas.configure(bg=target_c)
+                        if hasattr(w, "_parent_frame"):
+                            w._parent_frame.configure(fg_color=target_c)
+                    except Exception:
+                        pass
+                    try:
+                        if _u(w.cget("border_color")) in light_borders:
+                            w.configure(border_color=pal["card_border"])
+                    except Exception:
+                        pass
+            elif isinstance(w, ctk.CTkFrame):
+                if is_dark:
+                    if fgu in light_cards:
+                        w.configure(fg_color=pal["card_bg"])
+                    elif fgu in light_surfaces:
+                        w.configure(fg_color=pal["canvas_bg"])
+                try:
+                    bd = _u(w.cget("border_color"))
+                    if is_dark and bd in light_borders:
+                        w.configure(border_color=pal["card_border"])
+                except Exception:
+                    pass
+            elif isinstance(w, ctk.CTkLabel):
+                if is_dark:
+                    try:
+                        tc = _u(w.cget("text_color"))
+                        if tc in dark_texts or tc in ("BLACK", "#000000"):
+                            w.configure(text_color=pal["card_title"])
+                        elif tc in muted_texts:
+                            w.configure(text_color=pal["card_desc"])
+                    except Exception:
+                        pass
+                    if fgu in light_cards or fgu in light_surfaces:
+                        try:
+                            w.configure(fg_color=pal["card_bg"])
+                        except Exception:
+                            pass
+            elif isinstance(w, ctk.CTkOptionMenu):
+                if is_dark:
+                    try:
+                        w.configure(fg_color=pal["canvas_bg"], text_color=pal["card_title"], button_color=pal["btn_bg"], button_hover_color=pal["btn_hov"])
+                    except Exception:
+                        pass
+            elif isinstance(w, (ctk.CTkEntry, ctk.CTkTextbox, ctk.CTkComboBox)):
+                if is_dark:
+                    if fgu in light_cards or fgu in light_surfaces or fgu == "NONE":
+                        try:
+                            w.configure(fg_color=pal["canvas_bg"])
+                        except Exception:
+                            pass
+                    try:
+                        w.configure(text_color=pal["card_title"])
+                    except Exception:
+                        pass
+                    try:
+                        bd = _u(w.cget("border_color"))
+                        if bd in light_borders:
+                            w.configure(border_color=pal["card_border"])
+                    except Exception:
+                        pass
+                    try:
+                        w.configure(button_color=pal["card_border"], button_hover_color=pal["card_shadow"])
+                    except Exception:
+                        pass
+            elif isinstance(w, ctk.CTkButton):
+                if fgu in ("#2563EB", "#4F46E5", "#7C3AED"):
+                    try:
+                        w.configure(fg_color=pal["btn_bg"], hover_color=pal["btn_hov"], text_color=pal["btn_fg"])
+                    except Exception:
+                        pass
+                elif is_dark and (fgu in light_cards or fgu in light_surfaces or fgu == "#E2E8F0"):
+                    try:
+                        w.configure(fg_color=pal["card_bg"], hover_color=pal["card_shadow"], text_color=pal["card_title"], border_width=1, border_color=pal["card_border"])
+                    except Exception:
+                        pass
+            elif isinstance(w, ctk.CTkCheckBox):
+                if is_dark:
+                    try:
+                        w.configure(text_color=pal["card_title"], fg_color=pal["btn_bg"], hover_color=pal["btn_hov"], border_color=pal["card_border"])
+                    except Exception:
+                        pass
 
     def L(self, tr_txt: str, en_txt: str, de_txt: str) -> str:
         if callable(self._L_fn):
@@ -1489,7 +1644,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
     # ---- Main Layout (Clean Embedded Tab Bar — no redundant header buttons) ----
     def _build_ui(self):
-        nav_bar = ctk.CTkFrame(self, fg_color="#FFFFFF", height=48, corner_radius=10, border_width=1, border_color="#E2E8F0")
+        pal = self._theme_pal()
+        nav_bar = ctk.CTkFrame(self, fg_color=pal["card_bg"], height=48, corner_radius=10, border_width=1, border_color=pal["card_border"])
         nav_bar.pack(fill="x", padx=6, pady=(2, 6))
         nav_bar.pack_propagate(False)
 
@@ -1504,11 +1660,11 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ("ethics", self.L("6. Etik Anahtar", "6. Ethics Key", "6. Ethik-Schlüssel")),
             ("aqda", self.L("7. AI Nitel Analiz (AQDA)", "7. AI Qualitative Analysis (AQDA)", "7. KI-Analyse (AQDA)")),
         ]
-        self._tab_container = ctk.CTkFrame(self, fg_color="#F8FAFC", corner_radius=0)
+        self._tab_container = ctk.CTkFrame(self, fg_color=pal["canvas_bg"], corner_radius=0)
         self._tab_container.pack(fill="both", expand=True, padx=4, pady=(0, 4))
 
         for key, lbl in tab_defs:
-            frame = ctk.CTkFrame(self._tab_container, fg_color="#F8FAFC", corner_radius=0)
+            frame = ctk.CTkFrame(self._tab_container, fg_color=pal["canvas_bg"], corner_radius=0)
             self._tab_frames[key] = frame
             btn = ctk.CTkButton(
                 nav_bar,
@@ -1516,7 +1672,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 height=32,
                 corner_radius=8,
                 border_width=1,
-                border_color="#CBD5E1",
+                border_color=pal["card_border"],
                 font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
                 command=lambda k=key: self._switch_tab(k),
             )
@@ -1549,6 +1705,8 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 builder()
                 self._built_tabs.add(key)
                 self._refresh_tab_data(key)
+                if key in self._tab_frames:
+                    self._apply_pal_recursive(self._tab_frames[key])
 
     def _refresh_tab_data(self, key: str, skip_studio_reload: bool = False):
         if key == "queue":
@@ -1564,16 +1722,19 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         elif key == "aqda":
             if not getattr(self, "_aqda_running", False):
                 self._refresh_aqda_view()
+        if key in self._tab_frames:
+            self._apply_pal_recursive(self._tab_frames[key])
 
     def _switch_tab(self, key: str):
         self._active_tab_key = key
+        pal = self._theme_pal()
         for k, fr in self._tab_frames.items():
             fr.pack_forget()
             b = self._tab_btns[k]
             if k == key:
-                b.configure(fg_color="#2563EB", text_color="#FFFFFF", border_color="#2563EB", hover_color="#1D4ED8")
+                b.configure(fg_color=pal["btn_bg"], text_color=pal["btn_fg"], border_color=pal["btn_bg"], hover_color=pal["btn_hov"])
             else:
-                b.configure(fg_color="#F1F5F9", text_color="#334155", border_color="#CBD5E1", hover_color="#E2E8F0")
+                b.configure(fg_color=pal["canvas_bg"], text_color=pal["card_title"], border_color=pal["card_border"], hover_color=pal["card_shadow"])
         self._tab_frames[key].pack(fill="both", expand=True)
         try:
             self.update_idletasks()
@@ -1596,30 +1757,33 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
     # =========================================================================
     def _build_tab_queue(self):
         if self.embedded_transcribe:
+            pal = self._theme_pal()
             self.t_queue_top = ctk.CTkFrame(self.t_queue, fg_color="transparent")
             self.t_queue_top.pack(fill="both", expand=True, padx=0, pady=(0, 4))
 
-            hdr_bar = ctk.CTkFrame(self.t_queue, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#E2E8F0")
+            hdr_bar = ctk.CTkFrame(self.t_queue, fg_color=pal["card_bg"], corner_radius=10, border_width=1, border_color=pal["card_border"])
             hdr_bar.pack(fill="x", padx=6, pady=(2, 2))
             ctk.CTkLabel(
                 hdr_bar,
                 text=self.L("📋 Proje Görüşmeleri", "📋 Project Interviews", "📋 Projektinterviews"),
                 font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="#1E3A8A",
+                text_color=pal["card_title"],
             ).pack(side="left", padx=12, pady=6)
-            self.q_status_lbl = ctk.CTkLabel(hdr_bar, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color="#2563EB")
+            self.q_status_lbl = ctk.CTkLabel(hdr_bar, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color=pal["card_desc"])
             self.q_status_lbl.pack(side="left", padx=8)
             ctk.CTkButton(
                 hdr_bar,
                 text=self.L("📥 Hazır Word/TXT Döküm Ekle", "📥 Import Word/TXT", "📥 Word/TXT importieren"),
                 height=28,
-                fg_color="#2563EB",
-                hover_color="#1D4ED8",
+                corner_radius=8,
+                fg_color=pal["btn_bg"],
+                hover_color=pal["btn_hov"],
+                text_color=pal["btn_fg"],
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=self._on_import_external_doc,
             ).pack(side="right", padx=10, pady=5)
 
-            self.q_scroll = ctk.CTkScrollableFrame(self.t_queue, height=130, fg_color="#FFFFFF", corner_radius=10, border_width=1, border_color="#E2E8F0")
+            self.q_scroll = ctk.CTkScrollableFrame(self.t_queue, height=130, fg_color=pal["card_bg"], corner_radius=10, border_width=1, border_color=pal["card_border"])
             self.q_scroll.pack(fill="x", padx=6, pady=(2, 4))
             return
 
@@ -1736,19 +1900,37 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
     def _on_import_external_doc(self):
         doc_fp = filedialog.askopenfilename(
-            title="Başka Yöntemle Yazılmış Döküm Seçin (.docx / .txt)",
-            filetypes=[("Word / Metin", "*.docx *.txt")],
+            title=self.L(
+                "Başka Yöntemle Yazılmış Döküm Seçin (.docx / .txt)",
+                "Select Existing Transcript (.docx / .txt)",
+                "Vorhandenes Transkript auswählen (.docx / .txt)",
+            ),
+            filetypes=[(self.L("Word / Metin", "Word / Text", "Word / Text"), "*.docx *.txt")],
         )
         if not doc_fp:
             return
         audio_fp = ""
-        if messagebox.askyesno("Ses Kaydı Bağla", "Bu döküme ait bir ses/video kaydını da proje klasörüne kopyalamak ister misiniz?"):
+        if messagebox.askyesno(
+            self.L("Ses Kaydı Bağla", "Attach Audio Recording", "Audioaufnahme verknüpfen"),
+            self.L(
+                "Bu döküme ait bir ses/video kaydını da proje klasörüne kopyalamak ister misiniz?",
+                "Would you like to also copy an audio/video recording for this transcript into the project folder?",
+                "Möchten Sie auch eine Audio-/Videoaufnahme für dieses Transkript in den Projektordner kopieren?",
+            ),
+        ):
             audio_fp = filedialog.askopenfilename(
-                title="İlgili Ses/Video Kaydını Seçin",
-                filetypes=[("Medya", "*.mp3 *.wav *.m4a *.ogg *.flac *.mp4 *.mov *.mkv *.webm")],
+                title=self.L("İlgili Ses/Video Kaydını Seçin", "Select Related Audio/Video File", "Zugehörige Audio-/Videodatei auswählen"),
+                filetypes=[(self.L("Medya", "Media", "Medien"), "*.mp3 *.wav *.m4a *.ogg *.flac *.mp4 *.mov *.mkv *.webm")],
             ) or ""
         suggested = self.mgr.next_participant_code()
-        dlg = ctk.CTkInputDialog(text=f"Katılımcı kodu (örn: {suggested} veya K01, K02):", title="Katılımcı Kodu")
+        dlg = ctk.CTkInputDialog(
+            text=self.L(
+                f"Katılımcı kodu (örn: {suggested} veya K01, K02):",
+                f"Participant code (e.g., {suggested} or K01, K02):",
+                f"Teilnehmercode (z. B. {suggested} oder K01, K02):",
+            ),
+            title=self.L("Katılımcı Kodu", "Participant Code", "Teilnehmercode"),
+        )
         raw_c = (dlg.get_input() or suggested).strip()
         codes = [c.strip().upper() for c in raw_c.split(",") if c.strip()]
         self.mgr.import_external_transcript(doc_fp, codes, optional_audio_path=audio_fp)
@@ -1827,43 +2009,49 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 text_color="#64748B",
             ).pack(pady=40)
             return
+        pal = self._theme_pal()
+        is_dark = pal["is_dark"]
         status_map = {
-            "queued": (self.L("⏳ Kuyrukta", "⏳ Queued", "⏳ Warteschlange"), "#FEF3C7", "#92400E"),
-            "ready": (self.L("📝 İnceleniyor", "📝 In Review", "📝 In Prüfung"), "#E0F2FE", "#0369A1"),
-            "reviewed": (self.L("✅ Kontrol Edildi", "✅ Reviewed", "✅ Geprüft"), "#D1FAE5", "#065F46"),
+            "queued": (self.L("⏳ Kuyrukta", "⏳ Queued", "⏳ Warteschlange"), "#2D2212" if is_dark else "#FEF3C7", "#FBBF24" if is_dark else "#92400E"),
+            "ready": (self.L("📝 İnceleniyor", "📝 In Review", "📝 In Prüfung"), "#17253B" if is_dark else "#E0F2FE", "#60A5FA" if is_dark else "#0369A1"),
+            "reviewed": (self.L("✅ Kontrol Edildi", "✅ Reviewed", "✅ Geprüft"), "#102A22" if is_dark else "#D1FAE5", "#34D399" if is_dark else "#065F46"),
         }
         for iv in ivs:
-            row = ctk.CTkFrame(self.q_scroll, fg_color="#F8FAFC", corner_radius=10, border_width=1, border_color="#E2E8F0")
+            row = ctk.CTkFrame(self.q_scroll, fg_color=pal["canvas_bg"], corner_radius=10, border_width=1, border_color=pal["card_border"])
             row.pack(fill="x", padx=8, pady=4)
-            st_lbl, st_bg, st_fg = status_map.get(iv.get("status", "queued"), ("📝", "#F1F5F9", "#334155"))
+            st_lbl, st_bg, st_fg = status_map.get(iv.get("status", "queued"), ("📝", pal["card_bg"], pal["card_title"]))
             codes_str = ", ".join(iv.get("participant_codes", []))
             fg_tag = " [Odak Grup]" if iv.get("is_focus_group") else ""
-            ctk.CTkLabel(row, text=f" {codes_str}{fg_tag} ", fg_color="#EDE9FE", text_color="#5B21B6", corner_radius=6, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=10, pady=10)
-            ctk.CTkLabel(row, text=iv["id"], font=ctk.CTkFont(size=12, weight="bold"), text_color="#0F172A").pack(side="left", padx=6)
-            dur_s = format_ts_hms(float(iv.get("duration_sec", 0.0)))
-            ctk.CTkLabel(row, text=f"⏱ {dur_s}", font=ctk.CTkFont(size=11), text_color="#64748B").pack(side="left", padx=10)
+            ctk.CTkLabel(row, text=f" {codes_str}{fg_tag} ", fg_color="#1E1B4B" if is_dark else "#EDE9FE", text_color="#A5B4FC" if is_dark else "#5B21B6", corner_radius=6, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=10, pady=10)
+            ctk.CTkLabel(row, text=iv["id"], font=ctk.CTkFont(size=12, weight="bold"), text_color=pal["card_title"]).pack(side="left", padx=6)
+            dur_s = format_ts_hms(float(iv.get("duration_sec") or 0.0))
+            ctk.CTkLabel(row, text=f"⏱ {dur_s}", font=ctk.CTkFont(size=11), text_color=pal["card_desc"]).pack(side="left", padx=10)
             ctk.CTkLabel(row, text=f" {st_lbl} ", fg_color=st_bg, text_color=st_fg, corner_radius=6, font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=6)
 
             ctk.CTkButton(
-                row, text=self.L("🗑️ Sil", "🗑️ Delete", "🗑️ Löschen"), width=75, height=28, fg_color="#FEE2E2", hover_color="#FECACA", text_color="#991B1B",
+                row, text=self.L("🗑️ Sil", "🗑️ Delete", "🗑️ Löschen"), width=75, height=28,
+                fg_color="#3B181C" if is_dark else "#FEE2E2", hover_color="#5B2127" if is_dark else "#FECACA", text_color="#FCA5A5" if is_dark else "#991B1B",
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda iv_id=iv["id"]: self._on_delete_interview(iv_id)
             ).pack(side="right", padx=(4, 10), pady=8)
 
             ctk.CTkButton(
-                row, text=self.L("📂 Klasör", "📂 Folder", "📂 Ordner"), width=85, height=28, fg_color="#E2E8F0", hover_color="#CBD5E1", text_color="#1E293B",
+                row, text=self.L("📂 Klasör", "📂 Folder", "📂 Ordner"), width=85, height=28,
+                fg_color=pal["card_bg"], hover_color=pal["card_shadow"], text_color=pal["card_title"], border_width=1, border_color=pal["card_border"],
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda r=iv: open_path_crossplatform(self.mgr.abs_path(r["folder_rel"]))
             ).pack(side="right", padx=4, pady=8)
 
             ctk.CTkButton(
-                row, text="📘 Word", width=80, height=28, fg_color="#EFF6FF", hover_color="#DBEAFE", text_color="#1D4ED8",
+                row, text="📘 Word", width=80, height=28,
+                fg_color=pal["card_bg"], hover_color=pal["card_shadow"], text_color=pal["card_title"], border_width=1, border_color=pal["card_border"],
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda r=iv: open_path_crossplatform(self.mgr.abs_path(r["docx_rel"]))
             ).pack(side="right", padx=4, pady=8)
 
             ctk.CTkButton(
-                row, text=self.L("🎙️ Stüdyoda Aç", "🎙️ Open in Studio", "🎙️ Im Studio öffnen"), width=135, height=28, fg_color="#2563EB", hover_color="#1D4ED8",
+                row, text=self.L("🎙️ Stüdyoda Aç", "🎙️ Open in Studio", "🎙️ Im Studio öffnen"), width=135, height=28,
+                fg_color=pal["btn_bg"], hover_color=pal["btn_hov"], text_color=pal["btn_fg"],
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda iv_id=iv["id"]: self._open_in_studio(iv_id)
             ).pack(side="right", padx=4, pady=8)
@@ -2662,6 +2850,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 "theme": theme_e,
                 "note": note_e,
             })
+        self._apply_pal_recursive(self.st_scroll)
 
     def _sync_current_page_to_memory(self):
         for bw in self._block_widgets:
@@ -3528,12 +3717,19 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             self.aqda_fw_row.pack_forget()
             self.aqda_btn_row.pack_forget()
             self.aqda_status.pack_forget()
+            pal_aq = self._theme_pal()
             self._aqda_ic_var.set(bool(self.mgr.data.get("intercoder_enabled", False)))
+            self.aqda_intercoder_chk.configure(
+                text_color=pal_aq["card_title"] if pal_aq["is_dark"] else "#92400E",
+                fg_color=pal_aq["btn_bg"],
+                hover_color=pal_aq["btn_hov"],
+                border_color=pal_aq["card_border"] if pal_aq["is_dark"] else "#92400E",
+            )
             self.aqda_intercoder_chk.pack(side="right", padx=(0, 10))
             self.aqda_mode_badge.configure(
                 text=self.L("📊 Mod: İçeriksel Analiz (Tümevarım)", "📊 Mode: Content Analysis (Inductive)", "📊 Modus: Inhaltsanalyse (Induktiv)"),
-                fg_color="#F3E8FF",
-                text_color="#6B21A8",
+                fg_color=pal_aq["canvas_bg"] if pal_aq["is_dark"] else "#F3E8FF",
+                text_color=pal_aq["card_title"] if pal_aq["is_dark"] else "#6B21A8",
             )
             self._show_aqda_rich_stage()
             from ilber_field_inductive import InductiveAQDAWorkspace
@@ -3542,6 +3738,7 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             ws = InductiveAQDAWorkspace(self.aqda_rich_frame, self, focus_code_id=focus_cid)
             self._aqda_inductive_ws = ws
             ws.pack(fill="both", expand=True)
+        self._apply_pal_recursive(self.t_aqda)
 
     @staticmethod
     def _parse_descriptive_theme(raw_theme: str):
@@ -4330,21 +4527,153 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
         if not self._confirm_interrupt_aqda():
             return
         self._aqda_active_view = "matrix"
+        if not hasattr(self, "_desc_matrix_cell_mode"):
+            self._desc_matrix_cell_mode = "count"
         ds = self._collect_descriptive_dataset()
         self._show_aqda_rich_stage()
 
         p_list = ds["all_participants"]
+        pal = self._theme_pal()
+
+        def _get_cell_sum(rk: str, pc: str) -> str:
+            return str(self.mgr.data.get("matrix_cell_summaries", {}).get(f"{rk}|{pc}", "") or "")
+
+        def _set_cell_sum(rk: str, pc: str, val: str):
+            d = self.mgr.data.setdefault("matrix_cell_summaries", {})
+            clean = str(val or "").strip()
+            if clean:
+                d[f"{rk}|{pc}"] = clean
+            else:
+                d.pop(f"{rk}|{pc}", None)
+            self.mgr.save()
+
+        def _get_row_sum(rk: str) -> str:
+            return str(self.mgr.data.get("matrix_row_summaries", {}).get(rk, "") or "")
+
+        def _set_row_sum(rk: str, val: str):
+            d = self.mgr.data.setdefault("matrix_row_summaries", {})
+            clean = str(val or "").strip()
+            if clean:
+                d[rk] = clean
+            else:
+                d.pop(rk, None)
+            self.mgr.save()
+
+        def _get_col_sum(pc: str) -> str:
+            return str(self.mgr.data.get("participants", {}).get(pc, {}).get("fields", {}).get("Manuel Profil Notu", "") or "")
+
+        def _set_col_sum(pc: str, val: str):
+            pobj = self.mgr.ensure_participant(pc)
+            pobj.setdefault("fields", {})["Manuel Profil Notu"] = str(val or "").strip()
+            self.mgr.save()
+            try:
+                self._refresh_profiles_table()
+            except Exception:
+                pass
+
+        # Mode Bar: Hücrede göster: Sayı | Özet
+        mbar = ctk.CTkFrame(self.aqda_rich_frame, fg_color="#F8FAFC", corner_radius=8)
+        mbar.pack(fill="x", padx=10, pady=(8, 4))
+        ctk.CTkLabel(mbar, text=self.L("Hücrede göster:", "Show in cell:", "In Zelle zeigen:"), font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A").pack(side="left", padx=(10, 4), pady=5)
+        ctk.CTkButton(
+            mbar, text=self.L("Sayı", "Count", "Anzahl"), width=60, height=24,
+            fg_color="#2563EB" if self._desc_matrix_cell_mode == "count" else "#94A3B8",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=lambda: (setattr(self, "_desc_matrix_cell_mode", "count"), self._show_descriptive_matrix()),
+        ).pack(side="left", padx=2, pady=4)
+        ctk.CTkButton(
+            mbar, text=self.L("Özet", "Summary", "Zusammenfassung"), width=70, height=24,
+            fg_color="#2563EB" if self._desc_matrix_cell_mode == "summary" else "#94A3B8",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=lambda: (setattr(self, "_desc_matrix_cell_mode", "summary"), self._show_descriptive_matrix()),
+        ).pack(side="left", padx=2, pady=4)
+
+        split = ctk.CTkFrame(self.aqda_rich_frame, fg_color="transparent")
+        split.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        mat_left = ctk.CTkFrame(split, fg_color="transparent")
+        mat_left.pack(side="left", fill="both", expand=True)
+
+        side_q = ctk.CTkFrame(split, fg_color="#F8FAFC", width=290, corner_radius=8, border_width=1, border_color="#CBD5E1")
+        side_q.pack(side="right", fill="y", padx=(6, 0))
+        side_q.pack_propagate(False)
+        ctk.CTkLabel(side_q, text=self.L("💬 Hücre Alıntıları & Özet", "💬 Cell Quotes & Summary", "💬 Zitate & Zusammenfassung"), font=ctk.CTkFont(size=12, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=10, pady=(8, 4))
+        side_scroll = ctk.CTkScrollableFrame(side_q, fg_color="#FFFFFF")
+        side_scroll.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+
+        def _open_cell_panel(rk: str, row_lbl: str, pc: str, items: list, btn_ref=None, cnt_val=0):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            hits = [it for it in items if it.get("primary_p") == pc]
+            ctk.CTkLabel(side_scroll, text=f"{row_lbl} · {pc} ({len(hits)})", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=250).pack(anchor="w", padx=6, pady=(4, 2))
+            ctk.CTkLabel(side_scroll, text=self.L("📝 Hücre Özeti (Otomatik Kayıt):", "📝 Cell Summary (Auto-save):", "📝 Zellenzusammenfassung:"), font=ctk.CTkFont(size=10, weight="bold"), text_color="#1E3A8A").pack(anchor="w", padx=6, pady=(4, 2))
+            tb = ctk.CTkTextbox(side_scroll, height=78, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            tb.pack(fill="x", padx=6, pady=(0, 6))
+            tb.insert("1.0", _get_cell_sum(rk, pc))
+
+            def _save_c(_e=None):
+                tv = tb.get("1.0", "end-1c").strip()
+                _set_cell_sum(rk, pc, tv)
+                if btn_ref is not None and btn_ref.winfo_exists():
+                    if self._desc_matrix_cell_mode == "summary":
+                        disp = (tv[:9] + "…") if len(tv) > 10 else (tv or "–")
+                    else:
+                        base_t = f"● ({cnt_val})" if cnt_val > 1 else ("●" if cnt_val == 1 else "–")
+                        disp = f"{base_t} 📝" if tv else base_t
+                    btn_ref.configure(text=disp)
+
+            tb.bind("<FocusOut>", _save_c)
+            tb.bind("<KeyRelease>", lambda _e: _save_c())
+            ctk.CTkLabel(side_scroll, text=self.L("Alıntılar:", "Quotes:", "Zitate:"), font=ctk.CTkFont(size=10, weight="bold"), text_color="#475569").pack(anchor="w", padx=6, pady=(2, 2))
+            if not hits:
+                ctk.CTkLabel(side_scroll, text="–", text_color="#94A3B8").pack(pady=10)
+                return
+            for it in hits:
+                ctk.CTkLabel(side_scroll, text=f"[{it['primary_p']} · {it['ts']}] \"{it['text']}\"", font=ctk.CTkFont(size=11), wraplength=250, justify="left").pack(anchor="w", padx=6, pady=3)
+
+        def _open_row_panel(rk: str, row_lbl: str, btn_ref=None):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(side_scroll, text=f"📋 {self.L('Satır Özeti', 'Row Summary', 'Zeilenzusammenfassung')}: {row_lbl}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A", wraplength=250).pack(anchor="w", padx=6, pady=(6, 4))
+            tb = ctk.CTkTextbox(side_scroll, height=150, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            tb.pack(fill="x", padx=6, pady=4)
+            tb.insert("1.0", _get_row_sum(rk))
+
+            def _save_r(_e=None):
+                tv = tb.get("1.0", "end-1c").strip()
+                _set_row_sum(rk, tv)
+                if btn_ref is not None and btn_ref.winfo_exists():
+                    btn_ref.configure(text=("📝 " + (tv[:8] + "…" if len(tv) > 8 else tv)) if tv else "+")
+
+            tb.bind("<FocusOut>", _save_r)
+            tb.bind("<KeyRelease>", lambda _e: _save_r())
+
+        def _open_col_panel(pc: str):
+            for w in side_scroll.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(side_scroll, text=f"👤 {self.L('Vaka Özeti', 'Case Summary', 'Fallzusammenfassung')}: {pc}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#0F172A").pack(anchor="w", padx=6, pady=(6, 4))
+            ctk.CTkLabel(side_scroll, text=self.L("4. Katılımcı Profilleri › Manuel Profil Notu ile aynı veridir.", "Synced with Tab 4 › Manual Profile Note.", "Synchron mit Tab 4."), font=ctk.CTkFont(size=10), text_color="#475569", wraplength=250).pack(anchor="w", padx=6, pady=(0, 4))
+            tb = ctk.CTkTextbox(side_scroll, height=150, wrap="word", fg_color="#FFFFFF", border_width=1, border_color="#CBD5E1", font=ctk.CTkFont(size=11))
+            tb.pack(fill="x", padx=6, pady=4)
+            tb.insert("1.0", _get_col_sum(pc))
+            tb.bind("<FocusOut>", lambda _e: _set_col_sum(pc, tb.get("1.0", "end-1c").strip()))
+            tb.bind("<KeyRelease>", lambda _e: _set_col_sum(pc, tb.get("1.0", "end-1c").strip()))
 
         # Pinned Header (stays fixed while rows scroll below)
-        hdr = ctk.CTkFrame(self.aqda_rich_frame, fg_color="#0F172A", corner_radius=6)
-        hdr.pack(fill="x", padx=10, pady=(10, 2))
-        ctk.CTkLabel(hdr, text=self.L("Ana Tema / Alt Tema", "Main Theme / Subtheme", "Haupt-/Unterthema"), width=250, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+        hdr = ctk.CTkFrame(mat_left, fg_color="#0F172A", corner_radius=6)
+        hdr.pack(fill="x", pady=(0, 2))
+        ctk.CTkLabel(hdr, text=self.L("Ana Tema / Alt Tema", "Main Theme / Subtheme", "Haupt-/Unterthema"), width=220, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+        cell_w = 72 if self._desc_matrix_cell_mode == "summary" else 56
         for pc in p_list:
-            ctk.CTkLabel(hdr, text=pc, width=44, anchor="center", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=2, pady=6)
-        ctk.CTkLabel(hdr, text=self.L("Profil Özeti (4. Sekme)", "Profile Summary", "Profilübersicht"), width=260, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+            ctk.CTkButton(
+                hdr, text=pc, width=cell_w, height=26, fg_color="transparent", hover_color="#1E293B",
+                font=ctk.CTkFont(size=11, weight="bold"), text_color="#93C5FD",
+                command=lambda p=pc: _open_col_panel(p),
+            ).pack(side="left", padx=2, pady=4)
+        ctk.CTkLabel(hdr, text=self.L("Profil Özeti", "Profile Summary", "Profilübersicht"), width=180, anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=6, pady=6)
+        ctk.CTkLabel(hdr, text=self.L("Özet", "Summary", "Zus."), width=72, anchor="center", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFFFFF").pack(side="left", padx=4, pady=6)
 
-        scroll = ctk.CTkScrollableFrame(self.aqda_rich_frame, fg_color="#FFFFFF")
-        scroll.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        scroll = ctk.CTkScrollableFrame(mat_left, fg_color="#FFFFFF")
+        scroll.pack(fill="both", expand=True)
 
         row_idx = 0
         for mk, sub_map in ds["main_tree"].items():
@@ -4353,27 +4682,51 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
             grp_fr = ctk.CTkFrame(scroll, fg_color="#E2E8F0", corner_radius=4)
             grp_fr.pack(fill="x", pady=(4, 1))
             ctk.CTkLabel(grp_fr, text=f"▼ {mk}", anchor="w", font=ctk.CTkFont(size=11, weight="bold"), text_color="#1E3A8A").pack(side="left", padx=8, pady=4)
+            mk_rk = f"D_MAIN:{mk}"
+            mk_rsum = _get_row_sum(mk_rk)
+            mk_btn = ctk.CTkButton(
+                grp_fr, text=("📝 " + (mk_rsum[:8] + "…" if len(mk_rsum) > 8 else mk_rsum)) if mk_rsum else "+",
+                width=72, height=22, fg_color="#CBD5E1", hover_color="#94A3B8", text_color="#1E3A8A", font=ctk.CTkFont(size=10, weight="bold"),
+            )
+            mk_btn.configure(command=lambda rk=mk_rk, rl=mk, b=mk_btn: _open_row_panel(rk, rl, b))
+            mk_btn.pack(side="right", padx=6, pady=2)
+
             for sk, items in sub_map.items():
                 bg = "#F8FAFC" if row_idx % 2 == 0 else "#FFFFFF"
                 row_idx += 1
                 r_fr = ctk.CTkFrame(scroll, fg_color=bg, corner_radius=4, border_width=1, border_color="#E2E8F0")
                 r_fr.pack(fill="x", pady=1)
-                ctk.CTkLabel(r_fr, text=f"   {sk}", width=250, anchor="w", font=ctk.CTkFont(size=11), text_color="#0F172A").pack(side="left", padx=6, pady=5)
+                ctk.CTkLabel(r_fr, text=f"   {sk}", width=220, anchor="w", font=ctk.CTkFont(size=11), text_color="#0F172A").pack(side="left", padx=6, pady=5)
+                rk = f"D:{mk}||{sk}"
                 counts_by_p = {}
                 for it in items:
                     counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
                 for pc in p_list:
                     cnt = counts_by_p.get(pc, 0)
-                    cell_txt = f"● ({cnt})" if cnt > 1 else ("●" if cnt == 1 else "")
-                    ctk.CTkLabel(
-                        r_fr, text=cell_txt, width=44, anchor="center",
-                        fg_color="#DBEAFE" if cnt else "transparent",
-                        text_color="#1E3A8A", font=ctk.CTkFont(size=11, weight="bold"), corner_radius=4,
-                    ).pack(side="left", padx=2, pady=4)
+                    csum = _get_cell_sum(rk, pc)
+                    if self._desc_matrix_cell_mode == "summary":
+                        cell_txt = (csum[:9] + "…") if len(csum) > 10 else (csum or "–")
+                    else:
+                        base_t = f"● ({cnt})" if cnt > 1 else ("●" if cnt == 1 else "–")
+                        cell_txt = f"{base_t} 📝" if csum else base_t
+                    cb = ctk.CTkButton(
+                        r_fr, text=cell_txt, width=cell_w, height=26, anchor="center",
+                        fg_color="#DBEAFE" if (cnt or csum) else "#F1F5F9", hover_color="#93C5FD",
+                        text_color="#1E3A8A" if (cnt or csum) else "#94A3B8", font=ctk.CTkFont(size=10, weight="bold" if (cnt or csum) else "normal"), corner_radius=4,
+                    )
+                    cb.configure(command=lambda r_k=rk, rl=f"{mk} › {sk}", p=pc, its=items, b=cb, cv=cnt: _open_cell_panel(r_k, rl, p, its, b, cv))
+                    cb.pack(side="left", padx=2, pady=4)
                 prof_sum = self._summarize_group_profiles(set(counts_by_p.keys()))
-                ctk.CTkLabel(r_fr, text=prof_sum, width=260, anchor="w", font=ctk.CTkFont(size=11), text_color="#475569", wraplength=250, justify="left").pack(side="left", padx=6, pady=4)
+                ctk.CTkLabel(r_fr, text=prof_sum, width=180, anchor="w", font=ctk.CTkFont(size=11), text_color="#475569", wraplength=170, justify="left").pack(side="left", padx=6, pady=4)
+                rsum = _get_row_sum(rk)
+                rb = ctk.CTkButton(
+                    r_fr, text=("📝 " + (rsum[:8] + "…" if len(rsum) > 8 else rsum)) if rsum else "+",
+                    width=72, height=26, fg_color="#EEF2FF", hover_color="#C7D2FE", text_color="#1E3A8A", font=ctk.CTkFont(size=10, weight="bold"),
+                )
+                rb.configure(command=lambda r_k=rk, rl=f"{mk} › {sk}", b=rb: _open_row_panel(r_k, rl, b))
+                rb.pack(side="left", padx=4, pady=4)
 
-        self.aqda_status.configure(text=self.L("4- Alt Tema Matrisi: Katılımcıların alt temalara katkısı ve 4. sekme profil özetleri gösteriliyor.", "4- Subtheme Matrix: Showing participant contributions and profile summaries.", "4- Unterthemen-Matrix geladen."))
+        self.aqda_status.configure(text=self.L("4- Alt Tema Matrisi: Katılımcıların alt temalara katkısı ve özet alanları gösteriliyor.", "4- Subtheme Matrix: Showing participant contributions and summary fields.", "4- Unterthemen-Matrix geladen."))
 
     # ---- 5. Bulgular İskeleti (Thesis Findings Skeleton) ----
     def _build_findings_skeleton_lines(self) -> list:
@@ -4393,6 +4746,9 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 continue
             m_num += 1
             out.append(f"{m_num}. {mk}")
+            m_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"D_MAIN:{mk}", "") or "").strip()
+            if m_rsum:
+                out.append(f"{self.L('Özet:', 'Summary:', 'Zusammenfassung:')} {m_rsum}")
             out.append(self.L(
                 "[Araştırmacı yorumu: temanın genel değerlendirmesi]",
                 "[Researcher commentary: overall evaluation of the theme]",
@@ -4403,6 +4759,9 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
                 p_set = {it["primary_p"] for it in items}
                 opp_tag = self.L(" (tek katılımcı)", " (single participant)", " (einzelner Teilnehmender)") if len(p_set) == 1 else ""
                 out.append(f"{m_num}.{s_num} {sk}{opp_tag}")
+                s_rsum = str(self.mgr.data.get("matrix_row_summaries", {}).get(f"D:{mk}||{sk}", "") or "").strip()
+                if s_rsum:
+                    out.append(f"   {self.L('Özet:', 'Summary:', 'Zusammenfassung:')} {s_rsum}")
                 prof_s = self._summarize_group_profiles(p_set)
                 out.append(self.L(
                     f"   {len(p_set)}/{total_p} katılımcı · {len(items)} alıntı · Profil: {prof_s}",
@@ -4527,15 +4886,28 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
         # Sheet 2: Participant x Subtheme Matrix
         ws2 = wb.create_sheet("Alt Tema Matrisi")
-        ws2.append(["Alt tema"] + p_list + ["Profil Özeti"])
-        for mk, sub_map in ds["main_tree"].items():
-            for sk, items in sub_map.items():
-                counts_by_p = {}
-                for it in items:
-                    counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
-                row_vals = [f"{mk} - {sk}"] + [("●" if counts_by_p.get(pc, 0) > 0 else "") for pc in p_list]
-                row_vals.append(self._summarize_group_profiles(set(counts_by_p.keys())))
-                ws2.append(row_vals)
+        is_sum_m = (getattr(self, "_desc_matrix_cell_mode", "count") == "summary")
+        cell_sums = self.mgr.data.get("matrix_cell_summaries", {})
+        row_sums = self.mgr.data.get("matrix_row_summaries", {})
+        if is_sum_m:
+            ws2.append([self.L("Alt tema", "Subtheme", "Unterthema")] + p_list + [self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")])
+            for mk, sub_map in ds["main_tree"].items():
+                for sk, items in sub_map.items():
+                    rk = f"D:{mk}||{sk}"
+                    row_vals = [f"{mk} - {sk}"] + [str(cell_sums.get(f"{rk}|{pc}", "") or "–") for pc in p_list] + [str(row_sums.get(rk, "") or "–")]
+                    ws2.append(row_vals)
+        else:
+            ws2.append(["Alt tema"] + p_list + ["Profil Özeti", self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")])
+            for mk, sub_map in ds["main_tree"].items():
+                for sk, items in sub_map.items():
+                    rk = f"D:{mk}||{sk}"
+                    counts_by_p = {}
+                    for it in items:
+                        counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
+                    row_vals = [f"{mk} - {sk}"] + [("●" if counts_by_p.get(pc, 0) > 0 else "") for pc in p_list]
+                    row_vals.append(self._summarize_group_profiles(set(counts_by_p.keys())))
+                    row_vals.append(str(row_sums.get(rk, "") or "–"))
+                    ws2.append(row_vals)
 
         wb.save(out_path)
         open_path_crossplatform(out_path)
@@ -4822,31 +5194,63 @@ class FieldProjectWorkspacePanel(ctk.CTkFrame):
 
             if view == "matrix":
                 p_list = ds["all_participants"]
-                out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Subtheme_Matrix.docx")
-                doc.add_heading(f"{proj_name} — {self.L('Katılımcı × Alt Tema Matrisi', 'Participant × Subtheme Matrix', 'Teilnehmer × Unterthemen-Matrix')}", level=1)
-                tbl = doc.add_table(rows=1, cols=2 + len(p_list))
-                tbl.style = "Table Grid"
-                hdr = tbl.rows[0].cells
-                hdr[0].text = self.L("Ana Tema / Alt Tema", "Main Theme / Subtheme", "Haupt-/Unterthema")
-                for i_p, pc in enumerate(p_list, 1):
-                    hdr[i_p].text = pc
-                hdr[1 + len(p_list)].text = self.L("Profil Özeti", "Profile Summary", "Profilübersicht")
-                for mk, sub_map in ds["main_tree"].items():
-                    if not sub_map:
-                        continue
-                    grp_r = tbl.add_row().cells
-                    grp_p = grp_r[0].paragraphs[0].add_run(f"▼ {mk}")
-                    grp_p.bold = True
-                    for sk, items in sub_map.items():
-                        counts_by_p = {}
-                        for it in items:
-                            counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
-                        r = tbl.add_row().cells
-                        r[0].text = f"   {sk}"
-                        for i_p, pc in enumerate(p_list, 1):
-                            cnt = counts_by_p.get(pc, 0)
-                            r[i_p].text = f"● ({cnt})" if cnt > 0 else ""
-                        r[1 + len(p_list)].text = self._summarize_group_profiles(set(counts_by_p.keys()))
+                is_sum_m = (getattr(self, "_desc_matrix_cell_mode", "count") == "summary")
+                cell_sums = self.mgr.data.get("matrix_cell_summaries", {})
+                row_sums = self.mgr.data.get("matrix_row_summaries", {})
+                if is_sum_m:
+                    out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Ozet_Matrisi.docx")
+                    doc.add_heading(f"{proj_name} — {self.L('Özet Matrisi', 'Summary Matrix', 'Zusammenfassungsmatrix')}", level=1)
+                    tbl = doc.add_table(rows=1, cols=2 + len(p_list))
+                    tbl.style = "Table Grid"
+                    hdr = tbl.rows[0].cells
+                    hdr[0].text = self.L("Ana Tema / Alt Tema", "Main Theme / Subtheme", "Haupt-/Unterthema")
+                    for i_p, pc in enumerate(p_list, 1):
+                        hdr[i_p].text = pc
+                    hdr[1 + len(p_list)].text = self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")
+                    for mk, sub_map in ds["main_tree"].items():
+                        if not sub_map:
+                            continue
+                        grp_r = tbl.add_row().cells
+                        grp_p = grp_r[0].paragraphs[0].add_run(f"▼ {mk}")
+                        grp_p.bold = True
+                        grp_r[1 + len(p_list)].text = str(row_sums.get(f"D_MAIN:{mk}", "") or "–")
+                        for sk, items in sub_map.items():
+                            rk = f"D:{mk}||{sk}"
+                            r = tbl.add_row().cells
+                            r[0].text = f"   {sk}"
+                            for i_p, pc in enumerate(p_list, 1):
+                                r[i_p].text = str(cell_sums.get(f"{rk}|{pc}", "") or "–")
+                            r[1 + len(p_list)].text = str(row_sums.get(rk, "") or "–")
+                else:
+                    out_path = os.path.join(self.mgr.project_dir, f"{proj_name}_Subtheme_Matrix.docx")
+                    doc.add_heading(f"{proj_name} — {self.L('Katılımcı × Alt Tema Matrisi', 'Participant × Subtheme Matrix', 'Teilnehmer × Unterthemen-Matrix')}", level=1)
+                    tbl = doc.add_table(rows=1, cols=3 + len(p_list))
+                    tbl.style = "Table Grid"
+                    hdr = tbl.rows[0].cells
+                    hdr[0].text = self.L("Ana Tema / Alt Tema", "Main Theme / Subtheme", "Haupt-/Unterthema")
+                    for i_p, pc in enumerate(p_list, 1):
+                        hdr[i_p].text = pc
+                    hdr[1 + len(p_list)].text = self.L("Profil Özeti", "Profile Summary", "Profilübersicht")
+                    hdr[2 + len(p_list)].text = self.L("Satır Özeti", "Row Summary", "Zeilenzusammenfassung")
+                    for mk, sub_map in ds["main_tree"].items():
+                        if not sub_map:
+                            continue
+                        grp_r = tbl.add_row().cells
+                        grp_p = grp_r[0].paragraphs[0].add_run(f"▼ {mk}")
+                        grp_p.bold = True
+                        grp_r[2 + len(p_list)].text = str(row_sums.get(f"D_MAIN:{mk}", "") or "–")
+                        for sk, items in sub_map.items():
+                            rk = f"D:{mk}||{sk}"
+                            counts_by_p = {}
+                            for it in items:
+                                counts_by_p[it["primary_p"]] = counts_by_p.get(it["primary_p"], 0) + 1
+                            r = tbl.add_row().cells
+                            r[0].text = f"   {sk}"
+                            for i_p, pc in enumerate(p_list, 1):
+                                cnt = counts_by_p.get(pc, 0)
+                                r[i_p].text = f"● ({cnt})" if cnt > 0 else ""
+                            r[1 + len(p_list)].text = self._summarize_group_profiles(set(counts_by_p.keys()))
+                            r[2 + len(p_list)].text = str(row_sums.get(rk, "") or "–")
                 doc.save(out_path)
                 open_path_crossplatform(out_path)
                 return
